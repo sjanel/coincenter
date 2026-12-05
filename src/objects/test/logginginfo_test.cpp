@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <aeronet/log.hpp>
 #include <utility>
 
 #include "cct_log.hpp"
@@ -23,6 +24,16 @@ TEST(LoggingInfo, ConstructorFromJson) {
   LoggingInfo loggingInfo(LoggingInfo::WithLoggersCreation::kYes, kDefaultDataDir, schema::LogConfig());
 
   log::info("test");
+}
+
+TEST(LoggingInfo, AeronetRespectsConfiguredLogLevel) {
+  schema::LogConfig config;
+  config.consoleLevel = "debug";
+  config.fileLevel = "off";
+  LoggingInfo loggingInfo(LoggingInfo::WithLoggersCreation::kYes, kDefaultDataDir, config);
+
+  EXPECT_EQ(aeronet::log::get_level(), aeronet::log::level::debug);
+  EXPECT_EQ(log::get(LoggingInfo::kOutputLoggerName)->level(), log::level::info);
 }
 
 TEST(LoggingInfo, ReentrantTest) {

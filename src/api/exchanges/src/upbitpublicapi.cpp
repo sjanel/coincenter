@@ -213,7 +213,12 @@ OutputType ParseOrderBooks(const schema::upbit::V1Orderbooks& result, int depth)
       log::warn("Upbit does not support orderbook depth larger than {}", orderBookLines.size() / 2);
     }
     if constexpr (std::is_same_v<OutputType, MarketOrderBookMap>) {
-      ret.insert_or_assign(market, MarketOrderBook(time, market, orderBookLines));
+      MarketOrderBook orderBook(time, market, orderBookLines);
+      if (orderBook.nbAskPrices() == 0 || orderBook.nbBidPrices() == 0) {
+        log::warn("Discard Upbit order book for {} without both bid and ask prices", market);
+        continue;
+      }
+      ret.insert_or_assign(market, std::move(orderBook));
     } else {
       ret = MarketOrderBook(time, market, orderBookLines);
     }
@@ -229,17 +234,39 @@ OutputType ParseOrderBooks(const schema::upbit::V1Orderbooks& result, int depth)
 }  // namespace
 
 MarketOrderBookMap UpbitPublic::AllOrderBooksFunc::operator()(int depth) {
+  // Keep the request URI comfortably below CloudFront's limit even for the longest supported currency codes.
+  static constexpr int kMaxMarketsPerRequest = 200;
   const MarketSet& markets = _marketsCache.get();
+  MarketOrderBookMap ret;
+  ret.reserve(markets.size());
   string marketsStr;
-  marketsStr.reserve(static_cast<string::size_type>(markets.size()) * 8);
+  int nbMarkets = 0;
+  auto queryBatch = [&]() {
+    const schema::upbit::V1Orderbooks orderBooks =
+        PublicQuery<schema::upbit::V1Orderbooks>(_httpClient, "/v1/orderbook", {{"markets", marketsStr}});
+    if (orderBooks.empty()) {
+      log::error("Unable to retrieve Upbit order books for a batch of {} markets", nbMarkets);
+      return false;
+    }
+    MarketOrderBookMap batch = ParseOrderBooks<MarketOrderBookMap>(orderBooks, depth);
+    ret.merge(batch);
+    marketsStr.clear();
+    nbMarkets = 0;
+    return true;
+  };
   for (Market mk : markets) {
     if (!marketsStr.empty()) {
       marketsStr.push_back(',');
     }
     marketsStr.append(ReverseMarketStr(mk));
+    if (++nbMarkets == kMaxMarketsPerRequest && !queryBatch()) {
+      return {};
+    }
   }
-  return ParseOrderBooks<MarketOrderBookMap>(
-      PublicQuery<schema::upbit::V1Orderbooks>(_httpClient, "/v1/orderbook", {{"markets", marketsStr}}), depth);
+  if (nbMarkets != 0 && !queryBatch()) {
+    return {};
+  }
+  return ret;
 }
 
 MarketOrderBook UpbitPublic::OrderBookFunc::operator()(Market mk, int depth) {

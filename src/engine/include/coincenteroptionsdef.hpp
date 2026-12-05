@@ -161,7 +161,7 @@ template <class OptValueType>
 struct CoincenterAllowedOptions : private CoincenterCmdLineOptionsDefinitions {
   using CommandLineOptionWithValue = AllowedCommandLineOptionsBase<OptValueType>::CommandLineOptionWithValue;
 
-  static constexpr CommandLineOptionWithValue value[] = {
+  static constexpr CommandLineOptionWithValue value[]{
       {{{"General", 100}, "help", 'h', "", "Display this information"}, &OptValueType::help},
       {{{"General", 200}, "--data", "<path/to/data>", kData}, &OptValueType::dataDir},
       {{{"General", 300}, "--log", 'v', kLogValue, kLog}, &OptValueType::logConsole},

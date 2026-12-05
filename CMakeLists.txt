@@ -107,8 +107,8 @@ else()
 
   FetchContent_Declare(
     amadeusamc
-    URL https://github.com/AmadeusITGroup/amc/archive/refs/tags/v2.7.0.tar.gz
-    URL_HASH SHA256=a1a261fb8ac5b8c21b57ac080874a0103a84e75fa9f59969c8366ec9b43bd8bd
+    URL https://github.com/AmadeusITGroup/amc/archive/refs/tags/v2.8.1.tar.gz
+    URL_HASH SHA256=1c0adc6a5deaf07853d16601b6db6cc662188a071c22f08e6de04e1bea6f3830
     OVERRIDE_FIND_PACKAGE
     SYSTEM
   )
@@ -142,8 +142,8 @@ if(NOT glaze)
   # via FetchContent - the first declaration wins, so this one is the version aeronet is built with).
   FetchContent_Declare(
     glaze
-    URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.0.0.tar.gz
-    URL_HASH SHA256=dd7b033c5bf6e4308615bb7834c541291d5b20f64121d9a68222a39414635517
+    URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.1.0.tar.gz
+    URL_HASH SHA256=55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4
     OVERRIDE_FIND_PACKAGE
     SYSTEM
   )
@@ -198,8 +198,8 @@ endif()
 # aeronet - HTTP client (replaces libcurl) and JWT / JWS support (replaces jwt-cpp).
 FetchContent_Declare(
   aeronet
-  URL https://github.com/sjanel/aeronet/archive/refs/tags/v1.7.0.tar.gz
-  URL_HASH SHA256=4b633f2a4cfbe9b41ded749e369416a42c94da3f688f622b3e759ecafa2aee40
+  URL https://github.com/sjanel/aeronet/archive/refs/tags/v1.8.0.tar.gz
+  URL_HASH SHA256=45e159129352b14dd1975b32a697d58da1020dba3dcd74db00c62f5afc96ab0d
   OVERRIDE_FIND_PACKAGE
 )
 
@@ -322,10 +322,8 @@ if(fetchContentPackagesToMakeAvailable)
   unset(CMAKE_WARN_DEPRECATED)
   cmake_policy(POP)
 
-  # aeronet only takes the include directories of spdlog, so its sources compile spdlog in header-only mode while
-  # coincenter links the compiled library (ODR violation): in optimized builds aeronet then logs through its own spdlog
-  # registry, bypassing the coincenter loggers and used after its destruction at exit (crash with musl), and MSVC misses
-  # /utf-8. All aeronet libraries link aeronet_tech, which owns aeronet/log.hpp: give it the real spdlog target.
+  # aeronet compiles its logger with spdlog header-only by default, while coincenter links the compiled library.
+  # Link the same spdlog target to avoid separate registries and ensure the required compile options propagate.
   target_link_libraries(aeronet_tech PUBLIC spdlog::spdlog)
 
   if(PROTOBUF_FETCHED_CONTENT)

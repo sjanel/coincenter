@@ -8,6 +8,7 @@ target_link_libraries(coincenter_objects PUBLIC coincenter_basic-objects)
 target_link_libraries(coincenter_objects PUBLIC coincenter_schema)
 target_link_libraries(coincenter_objects PUBLIC coincenter_monitoring)
 target_link_libraries(coincenter_objects PUBLIC coincenter_http-request)
+target_link_libraries(coincenter_objects PRIVATE aeronet_tech)
 
 add_unit_test(
     balanceportfolio_test
@@ -39,6 +40,7 @@ add_unit_test(
     test/logginginfo_test.cpp
     LIBRARIES
     coincenter_objects
+    aeronet_tech
 )
 
 add_unit_test(
