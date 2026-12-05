@@ -62,6 +62,7 @@ class UpbitPublic : public ExchangePublic {
 
  private:
   friend class UpbitPrivate;
+  friend class UpbitPublicOrderBookTest;
 
   static bool CheckCurrencyCode(CurrencyCode standardCode, const CurrencyCodeSet& excludedCurrencies);
 

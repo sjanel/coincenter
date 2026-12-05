@@ -5,6 +5,7 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
+#include <aeronet/log.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -113,7 +114,9 @@ void LoggingInfo::createLoggers() {
     // spdlog level is present in sink context, and also logger context (why?)
     // in addition of the levels of each sink, we need to set the main level of the logger based on the max log level of
     // both
-    logger->set_level(LevelFromPos(std::max(_logLevelConsolePos, _logLevelFilePos)));
+    const log::level::level_enum level = LevelFromPos(std::max(_logLevelConsolePos, _logLevelFilePos));
+    aeronet::log::set_level(static_cast<aeronet::log::level::level_enum>(level));
+    logger->set_level(level);
 
     log::set_default_logger(logger);
   }

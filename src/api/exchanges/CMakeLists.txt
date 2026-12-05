@@ -60,3 +60,8 @@ add_exchange_test(
   upbitapi_test
   test/upbitapi_test.cpp
 )
+
+add_exchange_test(
+  upbit_orderbook_test
+  test/upbit_orderbook_test.cpp
+)
