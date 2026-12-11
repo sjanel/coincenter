@@ -265,6 +265,10 @@ bool MarketOrderBook::isValid() const {
     log::error("Market order book is invalid because lines are not partitioned by asks / bids");
     return false;
   }
+  if (!isTwoSided()) {
+    log::error("Market order book is invalid because it has {} bid(s) and {} ask(s)", nbBidPrices(), nbAskPrices());
+    return false;
+  }
   return true;
 }
 

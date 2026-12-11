@@ -56,6 +56,7 @@ class Coincenter {
 
   /// Query market data (order books and last trades).
   /// This method is especially useful for serialization and metric exports.
+  /// Order books and last trades may be empty for the exchanges whose query failed.
   MarketDataPerExchange queryMarketDataPerExchange(std::span<const Market> marketPerPublicExchangePos,
                                                    std::optional<int> optDepth);
 

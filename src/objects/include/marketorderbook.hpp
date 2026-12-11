@@ -49,6 +49,10 @@ class MarketOrderBook {
 
   int size() const { return _orders.size(); }
 
+  /// Tells whether this MarketOrderBook has at least one bid and one ask.
+  /// If not, there is no limit price (and associated amount) on at least one side: they should not be queried.
+  bool isTwoSided() const { return nbBidPrices() != 0 && nbAskPrices() != 0; }
+
   /// Check if data stored in this MarketOrderBook is valid.
   /// This is especially useful for optional check of data after deserialization,
   /// as for the standard case the market order book should be valid by design.

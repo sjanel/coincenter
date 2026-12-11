@@ -42,6 +42,28 @@ TEST(MarketOrderBookTest, DefaultConstructor) {
 
 TEST(MarketOrderBookTest, Basic) { EXPECT_TRUE(MarketOrderBook(Clock::now(), Market("ETH", "EUR"), {}).empty()); }
 
+TEST(MarketOrderBookTest, EmptyIsInvalid) {
+  const MarketOrderBook marketOrderBook(Clock::now(), Market("ETH", "EUR"), {});
+
+  EXPECT_FALSE(marketOrderBook.isTwoSided());
+  EXPECT_FALSE(marketOrderBook.isValid());
+}
+
+// Limit prices of both sides are needed by most of the methods.
+TEST(MarketOrderBookTest, OneSidedIsInvalid) {
+  for (const auto type : {OrderBookLine::Type::kBid, OrderBookLine::Type::kAsk}) {
+    MarketOrderBookLines lines;
+    lines.push(MonetaryAmount("0.65", "ETH"), MonetaryAmount("1300", "EUR"), type);
+    lines.push(MonetaryAmount("0.24", "ETH"), MonetaryAmount("1301", "EUR"), type);
+
+    const MarketOrderBook marketOrderBook(Clock::now(), Market("ETH", "EUR"), lines);
+
+    EXPECT_EQ(marketOrderBook.size(), 2);
+    EXPECT_FALSE(marketOrderBook.isTwoSided());
+    EXPECT_FALSE(marketOrderBook.isValid());
+  }
+}
+
 class MarketOrderBookTestCase1 : public ::testing::Test {
  protected:
   MarketOrderBook marketOrderBook{
@@ -56,7 +78,10 @@ class MarketOrderBookTestCase1 : public ::testing::Test {
                          OrderBookLine::Type::kAsk)})};
 };
 
-TEST_F(MarketOrderBookTestCase1, IsValid) { EXPECT_TRUE(marketOrderBook.isValid()); }
+TEST_F(MarketOrderBookTestCase1, IsValid) {
+  EXPECT_TRUE(marketOrderBook.isTwoSided());
+  EXPECT_TRUE(marketOrderBook.isValid());
+}
 
 TEST_F(MarketOrderBookTestCase1, NumberOfElements) {
   EXPECT_EQ(marketOrderBook.size(), 5);

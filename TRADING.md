@@ -85,6 +85,8 @@ With this command running for an extended period of time, you should obtain a li
 
 Stacking `market-data` commands together with different exchanges (like in the above example) will allow `coincenter` to perform the queries in parallel, ensuring optimal frequency of data updates. This optimization may be implemented for other commands in the future, but it's currently supported only for `market-data`.
 
+If the queries of an exchange fail (network issue, invalid data...), the error is logged and the missing data is simply not stored for this turn. Other exchanges are not impacted, and the command is not stopped. Order books that do not have at least one bid and one ask are considered as invalid, and are not stored.
+
 ### Graceful shutdown
 
 Data is flushed on the disk at regular intervals (around 10 minutes). If you wish to restart / shutdown `coincenter` with an infinite `repeat` command to store continuously market data, you can send `SIGINT` or `SIGTERM` so that `coincenter` can gracefully stop after current request and flush its remaining data on disk before shutdown.
@@ -104,6 +106,8 @@ We will focus here on `coincenter` features concerning this data.
 `coincenter` embeds a trading simulator engine that is able to be used for any custom trading algorithm that would derive from the interface.
 
 This trading simulator will read chunks of historic data stored in **protobuf** and inject them in trading algorithms.
+
+Trading algorithms always receive an order book with at least one bid and one ask: other ones are ignored by the engine. In live mode (`auto-trade` command), when the order book of a market cannot be retrieved or is invalid, the error is logged and the turn is skipped for this market only. The state of the engine (available amounts, opened orders...) is kept, and the market is queried again after its `repeatTime`.
 
 Locate the `AbstractMarketTrader` class and derive it - you need to return a `TraderCommand` for each market order book and a list of last public trades that occurred at this specific point of time.
 

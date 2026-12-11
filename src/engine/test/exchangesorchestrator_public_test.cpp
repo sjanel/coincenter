@@ -1,9 +1,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <optional>
 #include <span>
 
+#include "cct_exception.hpp"
 #include "currencycode.hpp"
 #include "currencyexchange.hpp"
 #include "currencyexchangeflatset.hpp"
@@ -17,8 +19,14 @@
 #include "exchangeretriever.hpp"
 #include "exchangesorchestrator.hpp"
 #include "market.hpp"
+#include "marketorderbook.hpp"
+#include "monetaryamount.hpp"
+#include "public-trade-vector.hpp"
+#include "publictrade.hpp"
 #include "queryresulttypes.hpp"
 #include "requests-config.hpp"
+#include "timedef.hpp"
+#include "tradeside.hpp"
 
 namespace cct {
 
@@ -239,4 +247,76 @@ TEST_F(ExchangeOrchestratorTest, GetExchangesTradingMarket) {
   UniquePublicSelectedExchanges ret5{&exchange1, &exchange3};
   EXPECT_EQ(exchangesOrchestrator.getExchangesTradingMarket(Market("XLM", "BTC"), ExchangeNameSpan{}), ret5);
 }
+
+// Queries of several exchanges are done in parallel: a failure of one of them should not impact the other ones.
+class ExchangeOrchestratorMarketDataTest : public ExchangeOrchestratorTest {
+ protected:
+  ExchangeOrchestratorMarketDataTest() {
+    for (const Exchange* exchange : {&exchange1, &exchange2, &exchange3}) {
+      marketPerPublicExchange[exchange->publicExchangePos()] = m2;
+    }
+  }
+
+  MarketDataPerExchange getMarketData() {
+    return exchangesOrchestrator.getMarketDataPerExchange(marketPerPublicExchange, kExchangeNameEnums, std::nullopt);
+  }
+
+  static constexpr std::array kExchangeNameEnums = {ExchangeNameEnum::binance, ExchangeNameEnum::bithumb,
+                                                    ExchangeNameEnum::huobi};
+
+  std::array<Market, kNbSupportedExchanges> marketPerPublicExchange;
+  const MarketSet markets{m1, m2};
+  const PublicTradeVector trades{
+      PublicTrade(TradeSide::buy, MonetaryAmount("0.1BTC"), MonetaryAmount("31000EUR"), Clock::now())};
+};
+
+TEST_F(ExchangeOrchestratorMarketDataTest, OrderBookAndLastTradesExceptionsAreIsolated) {
+  for (api::MockExchangePublic* exchangePublic : {&exchangePublic1, &exchangePublic2, &exchangePublic3}) {
+    EXPECT_CALL(*exchangePublic, queryTradableMarkets()).WillOnce(testing::Return(markets));
+  }
+
+  // This is what happens for a crossed order book for instance
+  EXPECT_CALL(exchangePublic1, queryOrderBook(m2, testing::_))
+      .WillOnce(testing::Throw(exception("crossed order book")));
+
+  EXPECT_CALL(exchangePublic2, queryOrderBook(m2, testing::_)).WillOnce(testing::Return(marketOrderBook20));
+  EXPECT_CALL(exchangePublic2, queryLastTrades(m2, testing::_)).WillOnce(testing::Return(trades));
+
+  EXPECT_CALL(exchangePublic3, queryOrderBook(m2, testing::_)).WillOnce(testing::Return(marketOrderBook21));
+  EXPECT_CALL(exchangePublic3, queryLastTrades(m2, testing::_)).WillOnce(testing::Throw(exception("network issue")));
+
+  MarketDataPerExchange marketData;
+  ASSERT_NO_THROW(marketData = getMarketData());
+
+  ASSERT_EQ(marketData.size(), 3U);
+
+  EXPECT_EQ(marketData[0].first, &exchange1);
+  EXPECT_TRUE(marketData[0].second.first.empty());
+  EXPECT_TRUE(marketData[0].second.second.empty());
+
+  EXPECT_EQ(marketData[1].first, &exchange2);
+  EXPECT_EQ(marketData[1].second.first, marketOrderBook20);
+  EXPECT_EQ(marketData[1].second.second, trades);
+
+  EXPECT_EQ(marketData[2].first, &exchange3);
+  EXPECT_EQ(marketData[2].second.first, marketOrderBook21);
+  EXPECT_TRUE(marketData[2].second.second.empty());
+}
+
+TEST_F(ExchangeOrchestratorMarketDataTest, TradableMarketsExceptionsAreIsolated) {
+  EXPECT_CALL(exchangePublic1, queryTradableMarkets()).WillOnce(testing::Throw(exception("network issue")));
+  EXPECT_CALL(exchangePublic2, queryTradableMarkets()).WillOnce(testing::Return(markets));
+  EXPECT_CALL(exchangePublic3, queryTradableMarkets()).WillOnce(testing::Throw(exception("network issue")));
+
+  EXPECT_CALL(exchangePublic2, queryOrderBook(m2, testing::_)).WillOnce(testing::Return(marketOrderBook20));
+  EXPECT_CALL(exchangePublic2, queryLastTrades(m2, testing::_)).WillOnce(testing::Return(trades));
+
+  MarketDataPerExchange marketData;
+  ASSERT_NO_THROW(marketData = getMarketData());
+
+  ASSERT_EQ(marketData.size(), 1U);
+  EXPECT_EQ(marketData.front().first, &exchange2);
+  EXPECT_EQ(marketData.front().second.first, marketOrderBook20);
+}
+
 }  // namespace cct

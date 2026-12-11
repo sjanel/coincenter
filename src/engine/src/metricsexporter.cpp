@@ -94,6 +94,10 @@ void MetricsExporter::exportOrderbookMetrics(const MarketOrderBookConversionRate
   MetricKey key = CreateMetricKey("limit_pri", "Best bids and asks prices");
 
   for (const auto& [exchangeNameEnum, marketOrderBook, optConversionRate] : marketOrderBookConversionRates) {
+    if (!marketOrderBook.isTwoSided()) {
+      // No limit prices to export, probably because of a failed query
+      continue;
+    }
     key.set("market", marketOrderBook.market().assetsPairStrLower('-'));
     key.set("exchange", EnumToString(exchangeNameEnum));
     key.set("side", "ask");
@@ -104,6 +108,9 @@ void MetricsExporter::exportOrderbookMetrics(const MarketOrderBookConversionRate
   key.set(kMetricNameKey, "limit_vol");
   key.set(kMetricHelpKey, "Best bids and asks volumes");
   for (const auto& [exchangeNameEnum, marketOrderBook, optConversionRate] : marketOrderBookConversionRates) {
+    if (!marketOrderBook.isTwoSided()) {
+      continue;
+    }
     key.set("market", marketOrderBook.market().assetsPairStrLower('-'));
     key.set("exchange", EnumToString(exchangeNameEnum));
     key.set("side", "ask");
