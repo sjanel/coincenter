@@ -52,6 +52,11 @@ add_exchange_test(
 )
 
 add_exchange_test(
+  kucoin_orderbook_test
+  test/kucoin_orderbook_test.cpp
+)
+
+add_exchange_test(
   krakenapi_test
   test/krakenapi_test.cpp
 )
