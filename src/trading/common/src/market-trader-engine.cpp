@@ -120,9 +120,19 @@ TradeRangeStats MarketTraderEngine::validateRange(MarketOrderBookVector&& market
 
 TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrderBooks,
                                                PublicTradeVector&& publicTrades) {
-  // errors set to 0 here as it is for unchecked launch
+  // Full validation is left to 'validateRange', but market traders and orders placement need the limit prices of both
+  // sides. They do not exist for empty order books, which are returned by failed queries.
+  using std::erase_if;
+  const auto nbIgnoredOrderBooks = static_cast<int32_t>(
+      erase_if(marketOrderBooks, [](const MarketOrderBook& marketOrderBook) { return !marketOrderBook.isTwoSided(); }));
+  if (nbIgnoredOrderBooks != 0) {
+    log::error("[{}] on {} ignores {} order book(s) without both bids and asks", _marketTrader->name(), _market,
+               nbIgnoredOrderBooks);
+  }
+
+  // Other errors are not counted here as it is for unchecked launch
   TradeRangeStats tradeRangeStats{
-      {TradeRangeResultsStats{TimeWindow{}, static_cast<int32_t>(marketOrderBooks.size()), 0}},
+      {TradeRangeResultsStats{TimeWindow{}, static_cast<int32_t>(marketOrderBooks.size()), nbIgnoredOrderBooks}},
       TradeRangeResultsStats{TimeWindow{}, static_cast<int32_t>(publicTrades.size()), 0}};
 
   if (marketOrderBooks.empty()) {

@@ -32,6 +32,7 @@
 #include "market-trader-engine.hpp"
 #include "market-trader-factory.hpp"
 #include "market.hpp"
+#include "marketorderbook.hpp"
 #include "monetaryamount.hpp"
 #include "ordersconstraints.hpp"
 #include "public-trade-vector.hpp"
@@ -401,15 +402,21 @@ void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
       }
     }
 
-    MarketDataPerExchange marketDataPerExchange =
-        queryMarketDataPerExchange(selectedMarketsPerPublicExchangePos, std::nullopt);
+    MarketDataPerExchange marketDataPerExchange;
+    try {
+      marketDataPerExchange = queryMarketDataPerExchange(selectedMarketsPerPublicExchangePos, std::nullopt);
+    } catch (const std::exception& e) {
+      // Leaving the loop would lose the state of all the market trader engines
+      log::error("Unable to query market data for auto trade, skip this turn: {}", e.what());
+      continue;
+    }
 
     for (auto& [exchangePtr, orderBookAndTrades] : marketDataPerExchange) {
-      const ExchangeNameEnum exchangeEnum = exchangePtr->exchangeNameEnum();
-      const std::size_t exchangeIndex = static_cast<std::size_t>(exchangeEnum);
+      const std::size_t exchangeIndex = exchangePtr->publicExchangePos();
 
       auto& engineMap = marketTraderEnginesPerExchange[exchangeIndex];
-      const Market market = orderBookAndTrades.first.market();
+      // Do not take the market from the order book, it may be undefined if the query failed
+      const Market market = selectedMarketsPerPublicExchangePos[exchangeIndex];
       auto engineIt = engineMap.find(market);
       if (engineIt == engineMap.end()) {
         log::debug("Ignoring market {} on {} not configured for auto trade", market, exchangePtr->name());
@@ -417,6 +424,12 @@ void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
       }
 
       MarketOrderBook& orderBook = orderBookAndTrades.first;
+      if (!orderBook.isValid()) {
+        // Last trade time is not updated, so the trades of this turn can still be given to the engine at next one
+        log::error("Skip auto trade turn for {} on {} because of its invalid order book", market, exchangePtr->name());
+        continue;
+      }
+
       auto& orderBookTimeMap = lastOrderBookTimePerExchange[exchangeIndex];
       TimePoint& lastOrderBookTs = orderBookTimeMap[market];
       if (orderBook.time() <= lastOrderBookTs) {

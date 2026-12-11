@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -37,9 +38,11 @@
 #include "market-trader-engine.hpp"
 #include "market-trading-global-result.hpp"
 #include "market.hpp"
+#include "marketorderbook.hpp"
 #include "monetaryamount.hpp"
 #include "monetaryamountbycurrencyset.hpp"
 #include "ordersconstraints.hpp"
+#include "public-trade-vector.hpp"
 #include "queryresulttypes.hpp"
 #include "replay-options.hpp"
 #include "requests-config.hpp"
@@ -959,11 +962,16 @@ MarketDataPerExchange ExchangesOrchestrator::getMarketDataPerExchange(
 
   std::array<bool, kNbSupportedExchanges> isMarketTradable;
 
-  _threadPool.parallelTransform(selectedExchanges, isMarketTradable.begin(),
-                                [&marketPerPublicExchange](Exchange* exchange) {
-                                  Market market = marketPerPublicExchange[exchange->publicExchangePos()];
-                                  return market.isDefined() && exchange->queryTradableMarkets().contains(market);
-                                });
+  _threadPool.parallelTransform(
+      selectedExchanges, isMarketTradable.begin(), [&marketPerPublicExchange](Exchange* exchange) {
+        Market market = marketPerPublicExchange[exchange->publicExchangePos()];
+        try {
+          return market.isDefined() && exchange->queryTradableMarkets().contains(market);
+        } catch (const std::exception& e) {
+          log::error("Unable to query tradable markets of {}: {}", exchange->name(), e.what());
+          return false;
+        }
+      });
 
   FilterVector(selectedExchanges, isMarketTradable);
 
@@ -979,8 +987,15 @@ MarketDataPerExchange ExchangesOrchestrator::getMarketDataPerExchange(
         // The order of api calls itself is not important, but we want to keep the same order for repetitive calls.
         // Indeed in C++, the order of parameter evaluation is undefined, and we don't want that it changes between two
         // calls even if it's very unlikely.
-        auto orderBook = exchange->getOrderBook(market, actualDepth);
-        auto lastTrades = exchange->getLastTrades(market, actualDepth);
+        MarketOrderBook orderBook;
+        PublicTradeVector lastTrades;
+        try {
+          orderBook = exchange->getOrderBook(market, actualDepth);
+          lastTrades = exchange->getLastTrades(market, actualDepth);
+        } catch (const std::exception& e) {
+          // Do not let the exception go through the thread pool, the data of all other exchanges would be lost
+          log::error("Unable to query market data of {} on {}: {}", market, exchange->name(), e.what());
+        }
 
         return std::make_pair(exchange, std::make_pair(std::move(orderBook), std::move(lastTrades)));
       });

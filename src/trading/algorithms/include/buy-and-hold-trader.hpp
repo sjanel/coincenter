@@ -10,7 +10,7 @@ namespace cct {
 class MarketDataView;
 class MarketTraderEngineState;
 
-/// Baseline reference algorithm: buys base with all available quote on the very first turn, then holds.
+/// Baseline reference algorithm: buys base with all available quote as soon as possible, then holds.
 /// Useful to compare any active strategy against a simple "buy & hold" of the base currency.
 class BuyAndHoldMarketTrader : public AbstractMarketTrader {
  public:
@@ -19,9 +19,6 @@ class BuyAndHoldMarketTrader : public AbstractMarketTrader {
   explicit BuyAndHoldMarketTrader(const MarketTraderEngineState& marketTraderEngineState) noexcept;
 
   TraderCommand trade(const MarketDataView& marketDataView) override;
-
- private:
-  bool _hasBought{false};
 };
 
 }  // namespace cct

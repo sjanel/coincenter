@@ -33,6 +33,8 @@ class MarketTraderEngine {
 
   TradeRangeStats validateRange(MarketOrderBookVector&& marketOrderBooks, PublicTradeVector&& publicTrades);
 
+  /// Gives the market data to the registered market trader, and executes its commands.
+  /// Order books without both bids and asks are ignored, and counted as errors in the returned stats.
   TradeRangeStats tradeRange(MarketOrderBookVector&& marketOrderBooks, PublicTradeVector&& publicTrades);
 
   [[nodiscard]] const MarketTraderEngineState& marketTraderEngineState() const { return _marketTraderEngineState; }

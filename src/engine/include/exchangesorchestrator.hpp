@@ -97,6 +97,9 @@ class ExchangesOrchestrator {
 
   MonetaryAmountPerExchange getLastPricePerExchange(Market mk, ExchangeNameSpan exchangeNames);
 
+  /// Get order book and last trades of the market associated to each public exchange.
+  /// Failures (including exceptions) are logged and isolated per exchange: an exchange is not returned if its tradable
+  /// markets cannot be retrieved, and its order book and / or last trades are empty if their query failed.
   MarketDataPerExchange getMarketDataPerExchange(std::span<const Market> marketPerPublicExchange,
                                                  std::span<const ExchangeNameEnum> exchangeNameEnums,
                                                  std::optional<int> optDepth);
