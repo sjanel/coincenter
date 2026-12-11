@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -151,17 +152,24 @@ TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrd
   log::info("[{}] at {} on {} replaying {} order books and {} trades", _marketTrader->name(),
             TimeToString(fromOrderBooksTime), _market, marketOrderBooks.size(), publicTrades.size());
 
-  // Rolling window of data provided to underlying market trader with data up to latest market order book.
-  MarketDataView marketDataView(marketOrderBooks.data(), publicTrades.data(),
-                                publicTrades.data() + publicTrades.size());
+  // Append the new order books to the ones kept from previous calls, as the market trader may need some history which
+  // is not in the given range (live mode provides order books one by one).
+  auto orderBookPos = _marketOrderBooks.size();
+  _marketOrderBooks.insert(_marketOrderBooks.end(), std::make_move_iterator(marketOrderBooks.begin()),
+                           std::make_move_iterator(marketOrderBooks.end()));
 
-  for (const MarketOrderBook& marketOrderBook : marketOrderBooks) {
+  // Rolling window of data provided to underlying market trader with data up to latest market order book.
+  MarketDataView marketDataView(publicTrades.data(), publicTrades.data() + publicTrades.size());
+
+  for (; orderBookPos < _marketOrderBooks.size(); ++orderBookPos) {
+    const MarketOrderBook& marketOrderBook = _marketOrderBooks[orderBookPos];
+
     // First check opened orders status with new market order book data that may match some
     checkOpenedOrdersMatching(marketOrderBook);
 
     // We expect market data (order books and trades) to be sorted by time.
     // Advance the market data view iterator until including all data until last market order book time stamp.
-    marketDataView.advanceUntil(marketOrderBook.time());
+    marketDataView.advance(advanceHistory(orderBookPos));
 
     // Call the user algorithm trading engine and retrieve its decision for next move
     const TraderCommand traderCommand = _marketTrader->trade(marketDataView);
@@ -198,7 +206,9 @@ TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrd
     }
   }
 
-  _lastMarketOrderBook = std::move(marketOrderBooks.back());
+  _lastMarketOrderBook = _marketOrderBooks.back();
+
+  dropObsoleteMarketOrderBooks();
 
   return tradeRangeStats;
 }
@@ -356,6 +366,36 @@ void MarketTraderEngine::checkOpenedOrdersMatching(const MarketOrderBook& market
   }
 
   _marketTraderEngineState.eraseClosedOpenedOrders(_newlyClosedOrders);
+}
+
+std::span<const MarketOrderBook> MarketTraderEngine::advanceHistory(MarketOrderBookVector::size_type orderBookPos) {
+  const TimePoint historyStartTime = _marketOrderBooks[orderBookPos].time() - _marketTrader->historyDuration();
+
+  if (_historyBegPos < orderBookPos && _marketOrderBooks[orderBookPos - 1U].time() < historyStartTime) {
+    // No past order book in the whole history duration: restart from scratch, otherwise the market trader would believe
+    // that its history is complete whereas it only contains the current order book.
+    _historyBegPos = orderBookPos;
+  }
+
+  // Keep one order book at or before the start of the history, so that it is entirely covered
+  while (_historyBegPos < orderBookPos && _marketOrderBooks[_historyBegPos + 1U].time() <= historyStartTime) {
+    ++_historyBegPos;
+  }
+
+  return std::span<const MarketOrderBook>(_marketOrderBooks)
+      .subspan(_historyBegPos, orderBookPos - _historyBegPos + 1U);
+}
+
+void MarketTraderEngine::dropObsoleteMarketOrderBooks() {
+  // Wait for at least half of the order books to be obsolete, so that the cost of moving the other ones is amortized
+  if (_historyBegPos < _marketOrderBooks.size() - _historyBegPos) {
+    return;
+  }
+
+  // Use a new vector instead of an erase to release the memory of the large chunks loaded in replay mode
+  _marketOrderBooks = MarketOrderBookVector(std::make_move_iterator(_marketOrderBooks.begin() + _historyBegPos),
+                                            std::make_move_iterator(_marketOrderBooks.end()));
+  _historyBegPos = 0;
 }
 
 }  // namespace cct

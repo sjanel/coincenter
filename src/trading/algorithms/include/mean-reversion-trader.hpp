@@ -45,6 +45,8 @@ class MeanReversionMarketTrader : public AbstractMarketTrader {
 
   TraderCommand trade(const MarketDataView& marketDataView) override;
 
+  [[nodiscard]] Duration historyDuration() const override { return _parameters.lookback; }
+
  private:
   Parameters _parameters;
   TimePoint _lastDecisionTime;

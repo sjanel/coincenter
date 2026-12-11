@@ -1,13 +1,20 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <memory>
+#include <numbers>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
 #include "abstract-market-trader.hpp"
 #include "exchange-config.hpp"
+#include "exchangeprivateapitypes.hpp"
 #include "market-data-view.hpp"
 #include "market-order-book-vector.hpp"
 #include "market-trader-engine-state.hpp"
@@ -79,6 +86,102 @@ class MarketTraderSuiteTest : public ::testing::Test {
     orderBooks.push_back(MakeOneSidedOrderBook(ts + std::chrono::seconds(2), market, OrderBookLine::Type::kAsk));
     return orderBooks;
   }
+};
+
+// Gives the order books to the engine by successive calls to 'tradeRange' of at most 'nbOrderBooksPerCall' elements.
+// Live auto trade mode gives them one by one, replay mode gives them by large chunks.
+void TradeByChunks(MarketTraderEngine& engine, std::span<const MarketOrderBook> orderBooks,
+                   std::size_t nbOrderBooksPerCall) {
+  while (!orderBooks.empty()) {
+    const auto chunk = orderBooks.first(std::min(nbOrderBooksPerCall, orderBooks.size()));
+    engine.tradeRange(MarketOrderBookVector(chunk.begin(), chunk.end()), PublicTradeVector{});
+    orderBooks = orderBooks.subspan(chunk.size());
+  }
+}
+
+// Algorithms that need several order books to take a decision.
+constexpr std::string_view kHistoryBasedAlgorithms[] = {"mean-reversion",
+                                                        "mean-reversion-conservative",
+                                                        "mean-reversion-aggressive",
+                                                        "ma-crossover",
+                                                        "trend-slow",
+                                                        "trend-medium",
+                                                        "rsi",
+                                                        "rsi-fast",
+                                                        "bollinger"};
+
+class MarketTraderAllAlgorithmsTest : public MarketTraderSuiteTest,
+                                      public ::testing::WithParamInterface<std::string_view> {
+ protected:
+  struct TradingOutcome {
+    OpenedOrderVector openedOrders;
+    ClosedOrderVector closedOrders;
+    MonetaryAmount quoteAmountDelta;
+  };
+
+  TradingOutcome computeOutcome(std::string_view algorithmName, std::span<const MarketOrderBook> orderBooks,
+                                std::size_t nbOrderBooksPerCall) const {
+    MarketTraderEngine engine(exchangeConfig, market, MonetaryAmount("10SOL"), MonetaryAmount("10000EUR"));
+    const MarketTraderEngineState& state = engine.marketTraderEngineState();
+    engine.registerMarketTrader(factory.construct(algorithmName, state));
+
+    TradeByChunks(engine, orderBooks, nbOrderBooksPerCall);
+
+    TradingOutcome outcome;
+    outcome.openedOrders.assign(state.openedOrders().begin(), state.openedOrders().end());
+    outcome.closedOrders.assign(state.closedOrders().begin(), state.closedOrders().end());
+    outcome.quoteAmountDelta = engine.finalizeAndComputeResult().quoteAmountDelta();
+    return outcome;
+  }
+
+  // Two periods of 4 days of order books (so that the longest history of 48 hours is covered), one every 5 minutes,
+  // separated by a hole of 3 days (longer than the longest history).
+  // Slow oscillation for the trend algorithms, with regular short spikes for the mean reversion ones.
+  MarketOrderBookVector makeOscillatingOrderBooks() const {
+    static constexpr int kSpikePeriod = 101;
+
+    MarketOrderBookVector orderBooks;
+    for (const TimePoint periodStartTime : {t0, secondPeriodStartTime}) {
+      for (int pos = 0; pos < 4 * 24 * 12; ++pos) {
+        double mid = 1000.0 + (100.0 * std::sin(2 * std::numbers::pi * pos / (36 * 12)));
+        if (pos % kSpikePeriod == kSpikePeriod - 1) {
+          mid += (pos / kSpikePeriod) % 2 == 0 ? -200.0 : 200.0;
+        }
+        orderBooks.push_back(MakeOrderBook(periodStartTime + std::chrono::minutes(5 * pos), mid));
+      }
+    }
+    return orderBooks;
+  }
+
+  TimePoint secondPeriodStartTime{t0 + std::chrono::days(7)};
+};
+
+class MarketTraderHistoryBasedAlgorithmsTest : public MarketTraderAllAlgorithmsTest {};
+
+std::string AlgorithmTestName(const ::testing::TestParamInfo<std::string_view>& info) {
+  std::string name(info.param);
+  std::ranges::replace(name, '-', '_');
+  return name;
+}
+
+// Market trader that records the history it is given at last turn, without any trade.
+class HistoryRecorderMarketTrader : public AbstractMarketTrader {
+ public:
+  HistoryRecorderMarketTrader(const MarketTraderEngineState& marketTraderEngineState, Duration historyDuration)
+      : AbstractMarketTrader("history-recorder", marketTraderEngineState), _historyDuration(historyDuration) {}
+
+  TraderCommand trade(const MarketDataView& marketDataView) override {
+    const auto orderBooks = marketDataView.pastMarketOrderBooks();
+    lastHistory.assign(orderBooks.begin(), orderBooks.end());
+    return TraderCommand::Wait();
+  }
+
+  [[nodiscard]] Duration historyDuration() const override { return _historyDuration; }
+
+  MarketOrderBookVector lastHistory;
+
+ private:
+  Duration _historyDuration;
 };
 
 }  // namespace
@@ -246,6 +349,77 @@ TEST_F(MarketTraderSuiteTest, BuyAndHoldBuysOnceAfterFailedQueries) {
   ASSERT_EQ(state.closedOrders().size(), 1U);
   EXPECT_EQ(state.closedOrders().front().side(), TradeSide::buy);
   EXPECT_GT(state.availableBaseAmount(), MonetaryAmount("0SOL"));
+}
+
+// Live auto trade mode provides a single order book per turn: decisions should be the same as in replay mode.
+TEST_P(MarketTraderAllAlgorithmsTest, DecisionsDoNotDependOnNbOrderBooksPerCall) {
+  const std::string_view algorithmName = GetParam();
+  const MarketOrderBookVector orderBooks = makeOscillatingOrderBooks();
+  const TradingOutcome expectedOutcome = computeOutcome(algorithmName, orderBooks, orderBooks.size());
+
+  if (std::ranges::contains(kHistoryBasedAlgorithms, algorithmName)) {
+    // Otherwise the checks below would be meaningless
+    ASSERT_FALSE(expectedOutcome.openedOrders.empty() && expectedOutcome.closedOrders.empty());
+  }
+
+  for (const std::size_t nbOrderBooksPerCall : {1, 7, 500}) {
+    const TradingOutcome outcome = computeOutcome(algorithmName, orderBooks, nbOrderBooksPerCall);
+
+    EXPECT_TRUE(std::ranges::equal(outcome.openedOrders, expectedOutcome.openedOrders)) << nbOrderBooksPerCall;
+    EXPECT_TRUE(std::ranges::equal(outcome.closedOrders, expectedOutcome.closedOrders)) << nbOrderBooksPerCall;
+    EXPECT_EQ(outcome.quoteAmountDelta, expectedOutcome.quoteAmountDelta) << nbOrderBooksPerCall;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(AllAlgorithms, MarketTraderAllAlgorithmsTest,
+                         ::testing::ValuesIn(MarketTraderFactory().allSupportedAlgorithms()), AlgorithmTestName);
+
+// After a hole in the data, algorithms should wait for their history to be complete again instead of trading with a few
+// order books only.
+TEST_P(MarketTraderHistoryBasedAlgorithmsTest, NoOrderPlacedWithIncompleteHistory) {
+  const std::string_view algorithmName = GetParam();
+  const MarketTraderEngineState state(MonetaryAmount("10SOL"), MonetaryAmount("10000EUR"));
+  const Duration historyDuration = factory.construct(algorithmName, state)->historyDuration();
+  const MarketOrderBookVector orderBooks = makeOscillatingOrderBooks();
+
+  for (const std::size_t nbOrderBooksPerCall : {std::size_t{1}, std::size_t{orderBooks.size()}}) {
+    const TradingOutcome outcome = computeOutcome(algorithmName, orderBooks, nbOrderBooksPerCall);
+    const auto isPlacedWithIncompleteHistory = [this, historyDuration](const auto& order) {
+      return order.placedTime() < t0 + historyDuration ||
+             (order.placedTime() >= secondPeriodStartTime &&
+              order.placedTime() < secondPeriodStartTime + historyDuration);
+    };
+
+    EXPECT_TRUE(std::ranges::none_of(outcome.openedOrders, isPlacedWithIncompleteHistory)) << nbOrderBooksPerCall;
+    EXPECT_TRUE(std::ranges::none_of(outcome.closedOrders, isPlacedWithIncompleteHistory)) << nbOrderBooksPerCall;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(HistoryBasedAlgorithms, MarketTraderHistoryBasedAlgorithmsTest,
+                         ::testing::ValuesIn(kHistoryBasedAlgorithms), AlgorithmTestName);
+
+TEST_F(MarketTraderSuiteTest, HistoryIsLimitedToRequestedDurationAndRestartsAfterHole) {
+  static constexpr int kHistoryDurationInMinutes = 10;
+
+  MarketTraderEngine engine(exchangeConfig, market, MonetaryAmount("0SOL"), MonetaryAmount("1000EUR"));
+  auto marketTrader = std::make_unique<HistoryRecorderMarketTrader>(engine.marketTraderEngineState(),
+                                                                    std::chrono::minutes(kHistoryDurationInMinutes));
+  const HistoryRecorderMarketTrader& recorder = *marketTrader;
+  engine.registerMarketTrader(std::move(marketTrader));
+
+  for (const TimePoint periodStartTime : {t0, t0 + std::chrono::hours(5)}) {
+    MarketOrderBookVector expectedHistory;
+    for (int minute = 0; minute < 100; ++minute) {
+      expectedHistory.push_back(MakeOrderBook(periodStartTime + std::chrono::minutes(minute), 100.0 + minute));
+      if (minute > kHistoryDurationInMinutes) {
+        expectedHistory.erase(expectedHistory.begin());
+      }
+
+      TradeByChunks(engine, std::span(expectedHistory).last(1), 1);
+
+      ASSERT_EQ(recorder.lastHistory, expectedHistory) << minute;
+    }
+  }
 }
 
 }  // namespace cct

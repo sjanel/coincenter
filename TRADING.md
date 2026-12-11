@@ -111,4 +111,21 @@ Trading algorithms always receive an order book with at least one bid and one as
 
 Locate the `AbstractMarketTrader` class and derive it - you need to return a `TraderCommand` for each market order book and a list of last public trades that occurred at this specific point of time.
 
+#### Order books history
+
+If your algorithm uses past order books (`MarketDataView::pastMarketOrderBooks`), override `AbstractMarketTrader::historyDuration` to return the duration of history that it needs. By default, only the current order book is available.
+
+The history is the same in replay and in live mode (`auto-trade` command). It is not persisted: it starts empty at each launch of `coincenter`, and restarts from scratch after a hole in the data that is longer than its duration. The algorithms below do not trade until their history is complete:
+
+| Algorithm                                   | Warm-up duration |
+| ------------------------------------------- | ---------------- |
+| `bollinger`                                 | 1 hour           |
+| `rsi-fast`                                  | 1 hour 15 min    |
+| `ma-crossover`, `mean-reversion-aggressive` | 2 hours          |
+| `rsi`                                       | 3 hours 45 min   |
+| `mean-reversion`                            | 4 hours          |
+| `mean-reversion-conservative`               | 8 hours          |
+| `trend-medium`                              | 24 hours         |
+| `trend-slow`                                | 48 hours         |
+
 TODO: extend this documentation.

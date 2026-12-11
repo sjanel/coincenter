@@ -41,6 +41,11 @@ class RsiMarketTrader : public AbstractMarketTrader {
 
   TraderCommand trade(const MarketDataView& marketDataView) override;
 
+  // Need rsiPeriods deltas, i.e. (rsiPeriods + 1) samples spread over the lookback window.
+  [[nodiscard]] Duration historyDuration() const override {
+    return (_parameters.rsiPeriods + 1) * _parameters.samplingPeriod;
+  }
+
  private:
   Parameters _parameters;
   TimePoint _lastDecisionTime;

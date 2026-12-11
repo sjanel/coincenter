@@ -2,6 +2,7 @@
 
 #include <string_view>
 
+#include "timedef.hpp"
 #include "trader-command.hpp"
 
 namespace cct {
@@ -18,6 +19,11 @@ class AbstractMarketTrader {
   virtual ~AbstractMarketTrader() = default;
 
   virtual TraderCommand trade(const MarketDataView& marketDataView) = 0;
+
+  /// Duration of past order books, before the current one, that 'trade' needs.
+  /// It should be constant, and must be overridden by the algorithms using 'MarketDataView::pastMarketOrderBooks',
+  /// which only contains the current order book by default.
+  [[nodiscard]] virtual Duration historyDuration() const { return {}; }
 
   [[nodiscard]] std::string_view name() const { return _name; }
 

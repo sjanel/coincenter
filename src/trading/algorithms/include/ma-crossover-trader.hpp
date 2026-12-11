@@ -40,6 +40,8 @@ class MovingAverageCrossoverMarketTrader : public AbstractMarketTrader {
 
   TraderCommand trade(const MarketDataView& marketDataView) override;
 
+  [[nodiscard]] Duration historyDuration() const override { return _parameters.longWindow; }
+
  private:
   Parameters _parameters;
   TimePoint _lastDecisionTime;

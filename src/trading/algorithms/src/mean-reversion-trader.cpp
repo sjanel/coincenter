@@ -37,9 +37,9 @@ TraderCommand MeanReversionMarketTrader::trade(const MarketDataView& marketDataV
     return TraderCommand::Wait();
   }
 
-  const TimePoint oldestTime = now - _parameters.lookback;
+  const TimePoint oldestTime = now - historyDuration();
 
-  // Require the full lookback window to be covered before trading (warm-up at each replay chunk start).
+  // Require the full lookback window to be covered before trading (warm-up at the start of the engine).
   if (marketDataView.pastMarketOrderBooks().front().time() > oldestTime) {
     return TraderCommand::Wait();
   }
