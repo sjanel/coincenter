@@ -308,8 +308,9 @@ MarketOrderBook KucoinPublic::OrderBookFunc::operator()(Market mk, int depth) {
     orderBookLines.reserve(std::min(static_cast<decltype(depth)>(asksAndBids.data.asks.size()), depth) +
                            std::min(static_cast<decltype(depth)>(asksAndBids.data.bids.size()), depth));
 
-    // Reverse iterate as bids are received in descending order
-    for (const auto& val : asksAndBids.data.bids | std::views::reverse | std::ranges::views::take(depth)) {
+    // Both sides are received from best to worst price (descending bids, ascending asks), so the first lines are the
+    // ones to keep. MarketOrderBook takes care of the ordering.
+    for (const auto& val : asksAndBids.data.bids | std::ranges::views::take(depth)) {
       MonetaryAmount price(val[0], mk.quote());
       MonetaryAmount amount(val[1], mk.base());
 
