@@ -29,8 +29,9 @@ TraderCommand RsiMarketTrader::trade(const MarketDataView& marketDataView) {
   }
   _lastDecisionTime = now;
 
-  // Need rsiPeriods deltas, i.e. (rsiPeriods + 1) samples spread over the lookback window.
-  const TimePoint oldestTime = now - (_parameters.rsiPeriods + 1) * _parameters.samplingPeriod;
+  const TimePoint oldestTime = now - historyDuration();
+
+  // Require the full lookback window to be covered before trading (warm-up at the start of the engine).
   if (marketDataView.pastMarketOrderBooks().front().time() > oldestTime) {
     return TraderCommand::Wait();
   }

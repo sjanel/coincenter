@@ -1,11 +1,9 @@
 #pragma once
 
-#include <cstddef>
 #include <span>
 
 #include "marketorderbook.hpp"
 #include "publictrade.hpp"
-#include "timedef.hpp"
 
 namespace cct {
 
@@ -13,11 +11,13 @@ namespace cct {
 class MarketDataView {
  public:
   /// Get a reference to last (current for this turn) market order book
-  const MarketOrderBook& currentMarketOrderBook() const { return _pOrderBooks[_currentOrderBookEndPos - 1U]; }
+  const MarketOrderBook& currentMarketOrderBook() const { return _orderBooks.back(); }
 
-  /// Get a span of all historical market order books since the start of the market trader engine (including current /
-  /// last one)
-  std::span<const MarketOrderBook> pastMarketOrderBooks() const { return {_pOrderBooks, _currentOrderBookEndPos}; }
+  /// Get a span of historical market order books (including current / last one), in chronological order.
+  /// It goes back to the last order book that is at least 'AbstractMarketTrader::historyDuration' old, or to the first
+  /// one received if there is not enough data yet (at the start of the market trader engine, or after a hole in the
+  /// data longer than this duration).
+  std::span<const MarketOrderBook> pastMarketOrderBooks() const { return _orderBooks; }
 
   /// Get a span of all new public trades that occurred before last (current for this turn) market order book that have
   /// not been seen before.
@@ -29,18 +29,18 @@ class MarketDataView {
  private:
   friend class MarketTraderEngine;
 
-  MarketDataView(const MarketOrderBook* pOrderBooks, const PublicTrade* pPublicTradesBeg,
-                 const PublicTrade* pPublicTradesEnd) noexcept;
+  MarketDataView(const PublicTrade* pPublicTradesBeg, const PublicTrade* pPublicTradesEnd) noexcept;
 
-  void advanceUntil(TimePoint marketOrderBookTs);
+  /// Moves to next turn.
+  /// @param orderBooks the history of order books for this turn, the last one being the current one
+  void advance(std::span<const MarketOrderBook> orderBooks);
 
-  const MarketOrderBook* _pOrderBooks;
+  std::span<const MarketOrderBook> _orderBooks;
   const PublicTrade* _pPublicTradesBeg;
   const PublicTrade* _pPublicTradesEnd;
 
   const PublicTrade* _pCurrentTradesBeg;
   const PublicTrade* _pCurrentTradesEnd;
-  std::size_t _currentOrderBookEndPos{};
 };
 
 }  // namespace cct

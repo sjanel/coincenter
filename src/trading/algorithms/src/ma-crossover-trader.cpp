@@ -32,9 +32,9 @@ TraderCommand MovingAverageCrossoverMarketTrader::trade(const MarketDataView& ma
   }
   _lastDecisionTime = now;
 
-  const TimePoint oldestLong = now - _parameters.longWindow;
+  const TimePoint oldestLong = now - historyDuration();
 
-  // Require the full long window to be covered before trading.
+  // Require the full long window to be covered before trading (warm-up at the start of the engine).
   if (marketDataView.pastMarketOrderBooks().front().time() > oldestLong) {
     return TraderCommand::Wait();
   }
