@@ -491,7 +491,8 @@ struct CoincenterAllowedOptions : private CoincenterCmdLineOptionsDefinitions {
         "configuration schema):\n"
         "- 'algorithm' : algorithm name to use\n"
         "- 'market' : the market to trade onto\n"
-        "- 'startAmount' : the starting amount in base currency (can be a percentage of available amount)\n"
+        "- 'baseStartAmount', 'quoteStartAmount' : the starting amounts in base and quote currencies of the market "
+        "(can be a percentage of available amount, for instance '50%EUR')\n"
         "- 'exchange' : exchange with account key (not needed if not ambiguous)"},
        &OptValueType::autoTrade},
       {{{"Monitoring", 9000},

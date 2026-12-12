@@ -23,6 +23,8 @@ namespace cct {
 
 class MarketTraderEngine {
  public:
+  /// Creates a market trader engine with given start amounts, which should be in the base and quote currencies of the
+  /// market, otherwise an exception is thrown.
   MarketTraderEngine(const schema::ExchangeConfig& exchangeConfig, Market market, MonetaryAmount startAmountBase,
                      MonetaryAmount startAmountQuote);
 

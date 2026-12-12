@@ -45,6 +45,16 @@ ExchangeNameEnumVector AutoTradeOptions::publicExchanges() const {
   return exchanges;
 }
 
+bool AutoTradeOptions::hasPercentageStartAmounts() const {
+  return std::ranges::any_of(_autoTradeConfig | std::views::values, [](const auto& publicExchangeAutoTradeOptions) {
+    return std::ranges::any_of(
+        publicExchangeAutoTradeOptions | std::views::values, [](const schema::AutoTradeMarketConfig& marketConfig) {
+          return !marketConfig.accounts.empty() &&
+                 (marketConfig.baseStartAmount.isPercentage() || marketConfig.quoteStartAmount.isPercentage());
+        });
+  });
+}
+
 AutoTradeOptions::AccountAutoTradeOptionsPtrVector AutoTradeOptions::accountAutoTradeOptionsPtr(
     std::string_view publicExchangeName) const {
   AccountAutoTradeOptionsPtrVector accountAutoTradeOptionsPtr;
