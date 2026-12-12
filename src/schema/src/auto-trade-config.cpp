@@ -5,7 +5,10 @@
 #include <type_traits>
 #include <variant>
 
+#include "cct_invalid_argument_exception.hpp"
+#include "currencycode.hpp"
 #include "durationstring.hpp"
+#include "monetaryamount.hpp"
 #include "nchars.hpp"
 #include "stringconv.hpp"
 #include "timedef.hpp"
@@ -60,6 +63,23 @@ std::size_t AutoTradeStopCriteriaValue::strLen() const {
         }
       },
       _value);
+}
+
+AutoTradeStartAmount::AutoTradeStartAmount(std::string_view startAmountStr) {
+  // '%' is a valid character for a currency code, so it should not be given to the MonetaryAmount parser
+  const auto percentPos = startAmountStr.find('%');
+  if (percentPos == std::string_view::npos) {
+    _amount = MonetaryAmount(startAmountStr);
+  } else {
+    _amount = MonetaryAmount(startAmountStr.substr(0, percentPos), CurrencyCode(startAmountStr.substr(percentPos + 1)));
+    _isPercentage = true;
+    if (_amount.toNeutral() > MonetaryAmount(100)) {
+      throw invalid_argument("Start amount '{}' should not be larger than 100%", startAmountStr);
+    }
+  }
+  if (_amount < 0) {
+    throw invalid_argument("Start amount '{}' should not be negative", startAmountStr);
+  }
 }
 
 }  // namespace cct::schema

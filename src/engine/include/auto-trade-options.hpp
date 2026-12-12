@@ -47,6 +47,9 @@ class AutoTradeOptions {
 
   ExchangeNameEnumVector publicExchanges() const;
 
+  /// Tells whether at least one start amount is a percentage of the available amount of the accounts.
+  bool hasPercentageStartAmounts() const;
+
   AccountAutoTradeOptionsPtrVector accountAutoTradeOptionsPtr(std::string_view publicExchangeName) const;
 
   const schema::AutoTradeExchangeConfig& operator[](ExchangeNameEnum exchangeNameEnum) const;

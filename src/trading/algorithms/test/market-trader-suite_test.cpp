@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "abstract-market-trader.hpp"
+#include "cct_exception.hpp"
 #include "exchange-config.hpp"
 #include "exchangeprivateapitypes.hpp"
 #include "market-data-view.hpp"
@@ -202,6 +203,21 @@ TEST_F(MarketTraderSuiteTest, TakerBuyDoesNotMixCurrenciesAndAcquiresBase) {
   EXPECT_GT(state.availableBaseAmount(), MonetaryAmount("0SOL"));
   EXPECT_LT(state.availableQuoteAmount(), MonetaryAmount("1000EUR"));
   EXPECT_NO_THROW((void)engine.finalizeAndComputeResult());
+}
+
+// Start amounts in other currencies than the ones of the market would make all trades fail later on.
+TEST_F(MarketTraderSuiteTest, StartAmountsShouldBeInMarketCurrencies) {
+  const auto createEngine = [this](MonetaryAmount startAmountBase, MonetaryAmount startAmountQuote) {
+    return MarketTraderEngine(exchangeConfig, market, startAmountBase, startAmountQuote);
+  };
+
+  EXPECT_NO_THROW(createEngine(MonetaryAmount("10SOL"), MonetaryAmount("1000EUR")));
+
+  EXPECT_THROW(createEngine(MonetaryAmount("10BTC"), MonetaryAmount("1000EUR")), exception);
+  EXPECT_THROW(createEngine(MonetaryAmount("10SOL"), MonetaryAmount("1000USD")), exception);
+  EXPECT_THROW(createEngine(MonetaryAmount("10SOL"), MonetaryAmount(50, "%EUR")), exception);
+  EXPECT_THROW(createEngine(MonetaryAmount("1000EUR"), MonetaryAmount("10SOL")), exception);
+  EXPECT_THROW(createEngine(MonetaryAmount{}, MonetaryAmount{}), exception);
 }
 
 // Grid buys a slice when the price drops one step and sells a slice when it rises one step.

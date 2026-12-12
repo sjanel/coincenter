@@ -355,7 +355,13 @@ ReplayResults Coincenter::replay(const AbstractMarketTraderFactory& marketTrader
 void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
   AutoTradeProcessor autoTradeProcessor(autoTradeOptions);
 
-  auto marketTraderEnginesPerExchange = autoTradeProcessor.createMarketTraderEngines(_coincenterInfo);
+  BalancePerExchange balancePerExchange;
+  if (autoTradeOptions.hasPercentageStartAmounts()) {
+    balancePerExchange = getBalance(autoTradeOptions.exchangeNames(), BalanceOptions{});
+  }
+
+  auto marketTraderEnginesPerExchange =
+      autoTradeProcessor.createMarketTraderEngines(_coincenterInfo, balancePerExchange);
 
   MarketTraderFactory marketTraderFactory;
 

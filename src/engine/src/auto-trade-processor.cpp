@@ -10,8 +10,15 @@
 #include "cct_exception.hpp"
 #include "cct_log.hpp"
 #include "coincenterinfo.hpp"
+#include "currencycode.hpp"
+#include "enum-string.hpp"
 #include "exchange-config.hpp"
 #include "exchange-name-enum.hpp"
+#include "exchange-names.hpp"
+#include "exchange.hpp"
+#include "exchangename.hpp"
+#include "monetaryamount.hpp"
+#include "queryresulttypes.hpp"
 #include "timedef.hpp"
 #include "timestring.hpp"
 
@@ -39,17 +46,33 @@ AutoTradeProcessor::AutoTradeProcessor(const AutoTradeOptions& autoTradeOptions)
 }
 
 namespace {
-const auto& GetAutoTradeMarketConfig(Market market, const auto& publicExchangeAutoTradeOptions) {
-  const auto it = publicExchangeAutoTradeOptions.find(market);
-  if (it == publicExchangeAutoTradeOptions.end()) {
-    throw exception("Should not happen - market not found in account auto trade options");
+/// Computes the absolute start amount of a market traded by given accounts.
+MonetaryAmount ComputeStartAmount(const schema::AutoTradeStartAmount& autoTradeStartAmount, ExchangeNameSpan accounts,
+                                  const BalancePerExchange& balancePerExchange) {
+  if (!autoTradeStartAmount.isPercentage()) {
+    return autoTradeStartAmount.amount();
   }
-  return it->second;
-}
 
-bool IsQueryTooEarly(TimePoint nowTs, const auto& marketStatus, const auto& publicExchangeAutoTradeOptions) {
-  const auto& marketAutoTradeOptions = GetAutoTradeMarketConfig(marketStatus.market, publicExchangeAutoTradeOptions);
-  return marketStatus.lastQueryTime + marketAutoTradeOptions.repeatTime.duration > nowTs;
+  const MonetaryAmount percentage = autoTradeStartAmount.amount().toNeutral();
+  const CurrencyCode currencyCode = autoTradeStartAmount.amount().currencyCode();
+
+  MonetaryAmount availableAmount(0, currencyCode);
+  for (const ExchangeName& account : accounts) {
+    const auto it = std::ranges::find_if(balancePerExchange, [&account](const auto& exchangeBalance) {
+      return exchangeBalance.first->matches(account);
+    });
+    if (it == balancePerExchange.end()) {
+      throw exception("Unable to compute start amount {}%{}, no balance found for account {}", percentage, currencyCode,
+                      account);
+    }
+    availableAmount += it->second.get(currencyCode);
+  }
+
+  const MonetaryAmount startAmount = (availableAmount * percentage) / 100;
+  if (startAmount == 0) {
+    log::warn("Start amount {}%{} is 0 as {} is available", percentage, currencyCode, availableAmount);
+  }
+  return startAmount;
 }
 }  // namespace
 
@@ -60,33 +83,19 @@ AutoTradeProcessor::SelectedMarketVector AutoTradeProcessor::computeSelectedMark
   TimePoint earliestQueryTime = TimePoint::max();
 
   for (ExchangeStatus& exchangeStatus : _exchangeStatusVector) {
-    const auto& publicExchangeAutoTradeOptions = *exchangeStatus.pPublicExchangeAutoTradeOptions;
-
     auto& marketStatusVector = exchangeStatus.marketStatusVector;
 
     if (marketStatusVector.empty()) {
       continue;
     }
 
-    // Sort markets by ascending last query time, discarding those (placed at the end of the vector) which cannot be
-    // queried right now
-    std::ranges::sort(marketStatusVector,
-                      [ts, &publicExchangeAutoTradeOptions](const MarketStatus& lhs, const MarketStatus& rhs) {
-                        const bool lhsIsTooEarly = IsQueryTooEarly(ts, lhs, publicExchangeAutoTradeOptions);
-                        const bool rhsIsTooEarly = IsQueryTooEarly(ts, rhs, publicExchangeAutoTradeOptions);
-
-                        if (lhsIsTooEarly != rhsIsTooEarly) {
-                          return !lhsIsTooEarly;
-                        }
-
-                        return lhs.lastQueryTime < rhs.lastQueryTime;
-                      });
-
-    MarketStatus& selectedMarketStatus = marketStatusVector.front();
-    if (IsQueryTooEarly(ts, selectedMarketStatus, publicExchangeAutoTradeOptions)) {
-      const auto repeatTime =
-          GetAutoTradeMarketConfig(selectedMarketStatus.market, publicExchangeAutoTradeOptions).repeatTime.duration;
-      earliestQueryTime = std::min(earliestQueryTime, selectedMarketStatus.lastQueryTime + repeatTime);
+    // The market to query is the one with the earliest next query time. It's not necessarily the one which has not been
+    // queried for the longest time, as each market has its own repeat time.
+    MarketStatus& selectedMarketStatus =
+        *std::ranges::min_element(marketStatusVector, {}, &MarketStatus::nextQueryTime);
+    const TimePoint nextQueryTime = selectedMarketStatus.nextQueryTime();
+    if (nextQueryTime > ts) {
+      earliestQueryTime = std::min(earliestQueryTime, nextQueryTime);
       continue;
     }
 
@@ -107,7 +116,7 @@ AutoTradeProcessor::SelectedMarketVector AutoTradeProcessor::computeSelectedMark
 }
 
 AutoTradeProcessor::ArrayOfMarketTraderEnginesPerMarketMap AutoTradeProcessor::createMarketTraderEngines(
-    const CoincenterInfo& coincenterInfo) const {
+    const CoincenterInfo& coincenterInfo, const BalancePerExchange& balancePerExchange) const {
   ArrayOfMarketTraderEnginesPerMarketMap marketTraderEngines;
 
   for (const ExchangeStatus& exchangeStatus : _exchangeStatusVector) {
@@ -126,13 +135,20 @@ AutoTradeProcessor::ArrayOfMarketTraderEnginesPerMarketMap AutoTradeProcessor::c
       }
       const schema::AutoTradeMarketConfig& autoTradeMarketConfig = marketIt->second;
 
+      const MonetaryAmount baseStartAmount = ComputeStartAmount(autoTradeMarketConfig.baseStartAmount,
+                                                                marketStatus.privateExchangeNames, balancePerExchange);
+      const MonetaryAmount quoteStartAmount = ComputeStartAmount(autoTradeMarketConfig.quoteStartAmount,
+                                                                 marketStatus.privateExchangeNames, balancePerExchange);
+
       const auto [it, isInserted] = marketTraderEngineMap.emplace(
           marketStatus.market,
-          MarketTraderEngine(exchangeConfig, marketStatus.market, autoTradeMarketConfig.baseStartAmount,
-                             autoTradeMarketConfig.quoteStartAmount));
+          MarketTraderEngine(exchangeConfig, marketStatus.market, baseStartAmount, quoteStartAmount));
       if (!isInserted) {
         throw exception("Should not happen - market already exists in market trader engines");
       }
+
+      log::info("Auto trade {} on {} starts with {} and {}", marketStatus.market, EnumToString(exchangeNameEnum),
+                baseStartAmount, quoteStartAmount);
     }
   }
 

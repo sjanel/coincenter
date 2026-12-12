@@ -10,6 +10,15 @@ target_link_libraries(coincenter_engine PUBLIC coincenter_trading-algorithms)
 target_link_libraries(coincenter_engine PUBLIC coincenter_trading-common)
 
 add_unit_test(
+  auto-trade-processor_test
+  test/auto-trade-processor_test.cpp
+  LIBRARIES
+  coincenter_engine
+  DIRECTORIES
+  ../api/common/test/include
+)
+
+add_unit_test(
   coincenter-auto-trade_test
   test/coincenter-auto-trade_test.cpp
   LIBRARIES
