@@ -28,3 +28,11 @@ add_unit_test(
     LIBRARIES
     coincenter_tech
 )
+
+add_unit_test(
+    request-retry_test
+    test/request-retry_test.cpp
+    LIBRARIES
+    coincenter_http-request
+    coincenter_schema
+)

@@ -28,7 +28,7 @@ COPY data/secret/secret_test.json .
 
 # Copy mandatory static configuration files
 WORKDIR /app/data/static
-COPY data/static/currency_prefix_translator.json data/static/currencyacronymtranslator.json data/static/stablecoins.json data/static/withdrawfees.json ./
+COPY data/static/auto-trade-example.json data/static/currency_prefix_translator.json data/static/currencyacronymtranslator.json data/static/stablecoins.json data/static/withdrawfees.json ./
 
 # Copy fiats cache (needed in tests to avoid live requests)
 WORKDIR /app/data/cache

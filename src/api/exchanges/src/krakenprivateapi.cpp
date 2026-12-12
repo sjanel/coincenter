@@ -62,16 +62,21 @@
 namespace cct::api {
 namespace {
 
+using TooManyFailuresPolicy = QueryRetryPolicy::TooManyFailuresPolicy;
+
 enum class KrakenErrorEnum : int8_t { kExpiredOrder, kUnknownWithdrawKey, kUnknownError, kNoError };
 
 template <class T, class HttpPostDataT = HttpPostData>
 auto PrivateQuery(HttpClient& httpClient, const APIKey& apiKey, std::string_view method,
-                  HttpPostDataT&& httpPostData = HttpPostData()) {
+                  HttpPostDataT&& httpPostData = HttpPostData(),
+                  TooManyFailuresPolicy tooManyFailuresPolicy = TooManyFailuresPolicy::kReturnEmpty) {
   HttpRequestOptions opts(HttpRequestType::kPost, std::forward<HttpPostDataT>(httpPostData));
   opts.mutableHttpHeaders().emplace_back("API-Key", apiKey.key());
 
-  RequestRetry requestRetry(httpClient, std::move(opts),
-                            QueryRetryPolicy{.initialRetryDelay = seconds{1}, .nbMaxRetries = 3});
+  RequestRetry requestRetry(
+      httpClient, std::move(opts),
+      QueryRetryPolicy{
+          .initialRetryDelay = seconds{1}, .nbMaxRetries = 3, .tooManyFailuresPolicy = tooManyFailuresPolicy});
 
   KrakenErrorEnum err = KrakenErrorEnum::kNoError;
 
@@ -305,8 +310,8 @@ ClosedOrderVector KrakenPrivate::queryClosedOrders(const OrdersConstraints& clos
        nbOrdersRetrieved == kLimitNbOrdersPerPage && page < kNbMaxPagesToRetrieve; ++page) {
     params.set("ofs", page);
 
-    auto [data, err] =
-        PrivateQuery<schema::kraken::OpenedOrClosedOrders>(_httpClient, _apiKey, "/private/ClosedOrders", params);
+    auto [data, err] = PrivateQuery<schema::kraken::OpenedOrClosedOrders>(
+        _httpClient, _apiKey, "/private/ClosedOrders", params, TooManyFailuresPolicy::kThrowException);
 
     nbOrdersRetrieved = 0;
 
@@ -361,8 +366,8 @@ ClosedOrderVector KrakenPrivate::queryClosedOrders(const OrdersConstraints& clos
 }
 
 OpenedOrderVector KrakenPrivate::queryOpenedOrders(const OrdersConstraints& openedOrdersConstraints) {
-  auto [res, err] = PrivateQuery<schema::kraken::OpenedOrClosedOrders>(_httpClient, _apiKey, "/private/OpenOrders",
-                                                                       {{"trades", "true"}});
+  auto [res, err] = PrivateQuery<schema::kraken::OpenedOrClosedOrders>(
+      _httpClient, _apiKey, "/private/OpenOrders", {{"trades", "true"}}, TooManyFailuresPolicy::kThrowException);
   OpenedOrderVector openedOrders;
   MarketSet markets;
 
@@ -578,8 +583,9 @@ PlaceOrderInfo KrakenPrivate::placeOrder([[maybe_unused]] MonetaryAmount from, M
     placePostData.emplace_back("validate", "true");  // validate inputs only. do not submit order (optional)
   }
 
-  auto [placeOrderRes, err] =
-      PrivateQuery<schema::kraken::AddOrder>(_httpClient, _apiKey, "/private/AddOrder", std::move(placePostData));
+  auto [placeOrderRes, err] = PrivateQuery<schema::kraken::AddOrder>(
+      _httpClient, _apiKey, "/private/AddOrder", std::move(placePostData),
+      isSimulation ? TooManyFailuresPolicy::kReturnEmpty : TooManyFailuresPolicy::kThrowException);
   // {"error":[],"result":{"descr":{"order":"buy 24.69898116 XRPETH @ limit 0.0003239"},"txid":["OWBA44-TQZQ7-EEYSXA"]}}
   if (isSimulation) {
     // In simulation mode, there is no txid returned. If we arrived here (after CollectResults) we assume that the call
@@ -589,9 +595,8 @@ PlaceOrderInfo KrakenPrivate::placeOrder([[maybe_unused]] MonetaryAmount from, M
   }
 
   if (placeOrderRes.result.txid.empty()) {
-    log::error("Kraken did not return any txid for the order");
-    placeOrderInfo.setClosed();
-    return placeOrderInfo;
+    // Do not return a closed order, it would mean that it has been rejected
+    throw exception("Kraken did not return any txid for the order");
   }
 
   placeOrderInfo.orderId = std::move(placeOrderRes.result.txid.front());
@@ -605,9 +610,10 @@ PlaceOrderInfo KrakenPrivate::placeOrder([[maybe_unused]] MonetaryAmount from, M
   MonetaryAmount krakenVolume(krakenTruncatedAmount, mk.base());
   log::debug("Kraken adjusted volume: {}", krakenVolume);
 
-  placeOrderInfo.orderInfo =
-      queryOrderInfo(placeOrderInfo.orderId, tradeInfo.tradeContext,
-                     isTakerStrategy ? QueryOrder::kClosedThenOpened : QueryOrder::kOpenedThenClosed);
+  placeOrderInfo.orderInfo = QueryPlacedOrderInfo(tradeInfo.tradeContext, placeOrderInfo.orderId, [&] {
+    return queryOrderInfo(placeOrderInfo.orderId, tradeInfo.tradeContext,
+                          isTakerStrategy ? QueryOrder::kClosedThenOpened : QueryOrder::kOpenedThenClosed);
+  });
 
   return placeOrderInfo;
 }
@@ -672,15 +678,16 @@ schema::kraken::OpenedOrClosedOrders KrakenPrivate::queryOrdersData(int64_t user
   const bool isOpenedFirst = queryOrder == QueryOrder::kOpenedThenClosed;
   const std::string_view firstQueryFullName = isOpenedFirst ? "/private/OpenOrders" : "/private/ClosedOrders";
   do {
-    auto data =
-        PrivateQuery<schema::kraken::OpenedOrClosedOrders>(_httpClient, _apiKey, firstQueryFullName, ordersPostData)
-            .first;
+    auto data = PrivateQuery<schema::kraken::OpenedOrClosedOrders>(
+                    _httpClient, _apiKey, firstQueryFullName, ordersPostData, TooManyFailuresPolicy::kThrowException)
+                    .first;
     const auto& firstOrders = isOpenedFirst ? data.result.open : data.result.closed;
     bool foundOrder = firstOrders.contains(orderId);
     if (!foundOrder) {
       const std::string_view secondQueryFullName = isOpenedFirst ? "/private/ClosedOrders" : "/private/OpenOrders";
       auto secondData =
-          PrivateQuery<schema::kraken::OpenedOrClosedOrders>(_httpClient, _apiKey, secondQueryFullName, ordersPostData)
+          PrivateQuery<schema::kraken::OpenedOrClosedOrders>(_httpClient, _apiKey, secondQueryFullName, ordersPostData,
+                                                             TooManyFailuresPolicy::kThrowException)
               .first;
       if (isOpenedFirst) {
         data.result.closed = std::move(secondData.result.closed);

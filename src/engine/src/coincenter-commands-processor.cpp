@@ -33,6 +33,7 @@
 #include "read-json.hpp"
 #include "replay-options.hpp"
 #include "signal-handler.hpp"
+#include "time-window.hpp"
 #include "timedef.hpp"
 #include "transferablecommandresult.hpp"
 
@@ -97,6 +98,14 @@ int CoincenterCommandsProcessor::process(const CoincenterCommands& coincenterCom
       const auto groupedCommands = commandsIterator.nextCommandGroup();
       transferableResults = processGroupedCommands(groupedCommands, transferableResults);
       ++nbCommandsProcessed;
+
+      if (groupedCommands.front().type() == CoincenterCommandType::AutoTrade) {
+        // Trading should not start again once it has been ended by its stop criteria
+        if (nbRepeats != 1 || commandsIterator.hasNextCommandGroup()) {
+          log::warn("Auto trade is over, repeats and next commands are ignored");
+        }
+        return nbCommandsProcessed;
+      }
     }
   }
   return nbCommandsProcessed;
@@ -346,9 +355,14 @@ TransferableCommandResultVector CoincenterCommandsProcessor::processGroupedComma
       const File configFile(firstCmd.getJsonConfigFile(), File::IfError::kThrow);
       schema::AutoTradeConfig autoTradeConfig;
       ReadExactJsonOrThrow(configFile.readAll(), autoTradeConfig);
-      const AutoTradeOptions autoTradeOptions(std::move(autoTradeConfig));
+      const AutoTradeOptions autoTradeOptions(std::move(autoTradeConfig), firstCmd.isSimulation());
 
-      _coincenter.autoTrade(autoTradeOptions);
+      const TimePoint startTime = Clock::now();
+      const auto autoTradeResults = _coincenter.autoTrade(autoTradeOptions);
+
+      _queryResultPrinter.printMarketTradingResults(TimeWindow(startTime, Clock::now()), autoTradeResults,
+                                                    CoincenterCommandType::AutoTrade,
+                                                    !autoTradeOptions.hasRealTradeMode());
       break;
     }
     default:

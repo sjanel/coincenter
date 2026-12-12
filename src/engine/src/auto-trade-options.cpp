@@ -10,11 +10,49 @@
 #include "exchange-name-enum.hpp"
 #include "exchange-names.hpp"
 #include "exchangename.hpp"
+#include "tradedefinitions.hpp"
 
 namespace cct {
 
-AutoTradeOptions::AutoTradeOptions(schema::AutoTradeConfig&& autoTradeConfig)
-    : _autoTradeConfig(std::move(autoTradeConfig)) {}
+namespace {
+void Validate(const schema::AutoTradeStopCriterion& stopCriterion) {
+  using Type = schema::AutoTradeStopCriteriaType;
+
+  const schema::AutoTradeStopCriteriaValue& value = stopCriterion.value;
+
+  switch (stopCriterion.type) {
+    case Type::duration:
+      if (!value.isDuration()) {
+        throw invalid_argument("Stop criterion 'duration' should be a duration, like '4h'");
+      }
+      break;
+    case Type::protectLoss:
+      if (value.isDuration() || value.maxEvolutionPercentage() >= 0) {
+        throw invalid_argument("Stop criterion 'protectLoss' should be a negative percentage, like '-30%'");
+      }
+      break;
+    case Type::secureProfit:
+      if (value.isDuration() || value.maxEvolutionPercentage() <= 0) {
+        throw invalid_argument("Stop criterion 'secureProfit' should be a positive percentage, like '80%'");
+      }
+      break;
+    default:
+      throw invalid_argument("Unknown stop criterion type {}", static_cast<int>(stopCriterion.type));
+  }
+}
+}  // namespace
+
+AutoTradeOptions::AutoTradeOptions(schema::AutoTradeConfig&& autoTradeConfig, bool forceSimulation)
+    : _autoTradeConfig(std::move(autoTradeConfig)) {
+  for (schema::AutoTradeExchangeConfig& exchangeConfig : _autoTradeConfig | std::views::values) {
+    for (schema::AutoTradeMarketConfig& marketConfig : exchangeConfig | std::views::values) {
+      std::ranges::for_each(marketConfig.stopCriteria, Validate);
+      if (forceSimulation) {
+        marketConfig.tradeMode = TradeMode::simulation;
+      }
+    }
+  }
+}
 
 ExchangeNames AutoTradeOptions::exchangeNames() const {
   ExchangeNames exchangeNames;
@@ -52,6 +90,13 @@ bool AutoTradeOptions::hasPercentageStartAmounts() const {
           return !marketConfig.accounts.empty() &&
                  (marketConfig.baseStartAmount.isPercentage() || marketConfig.quoteStartAmount.isPercentage());
         });
+  });
+}
+
+bool AutoTradeOptions::hasRealTradeMode() const {
+  return std::ranges::any_of(_autoTradeConfig | std::views::values, [](const auto& exchangeConfig) {
+    return std::ranges::any_of(exchangeConfig | std::views::values,
+                               [](const auto& marketConfig) { return marketConfig.tradeMode == TradeMode::real; });
   });
 }
 

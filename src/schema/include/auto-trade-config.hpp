@@ -18,6 +18,7 @@
 #include "market.hpp"
 #include "monetaryamount.hpp"
 #include "timedef.hpp"
+#include "tradedefinitions.hpp"
 
 namespace cct::schema {
 
@@ -30,6 +31,9 @@ class AutoTradeStopCriteriaValue {
   AutoTradeStopCriteriaValue() = default;
 
   explicit AutoTradeStopCriteriaValue(std::string_view valueStr);
+
+  /// Tells whether this value is a duration, otherwise it is a percentage.
+  bool isDuration() const { return std::holds_alternative<::cct::Duration>(_value); }
 
   ::cct::Duration duration() const { return std::get<::cct::Duration>(_value); }
 
@@ -83,6 +87,9 @@ struct AutoTradeMarketConfig {
   AutoTradeStartAmount quoteStartAmount;
 
   vector<AutoTradeStopCriterion> stopCriteria;
+
+  /// Orders are placed on the accounts only in real mode
+  TradeMode tradeMode{TradeMode::simulation};
 };
 
 using AutoTradeExchangeConfig = std::unordered_map<Market, AutoTradeMarketConfig>;
@@ -105,7 +112,7 @@ namespace glz {
 template <>
 struct from<JSON, ::cct::schema::AutoTradeStopCriteriaValue> {
   template <auto Opts, class It, class End>
-  static void op(auto&& value, is_context auto&&, It&& it, End&& end) noexcept {
+  static void op(auto&& value, is_context auto&&, It&& it, End&& end) {
     // used as a value. As a key, the first quote will not be present.
     auto endIt = std::find(*it == '"' ? ++it : it, end, '"');
     value = ::cct::schema::AutoTradeStopCriteriaValue(std::string_view(it, endIt));

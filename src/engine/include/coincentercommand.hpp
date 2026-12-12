@@ -50,6 +50,8 @@ class CoincenterCommand {
 
   CoincenterCommand& setJsonConfigFile(std::string_view jsonConfigFile);
 
+  CoincenterCommand& setSimulation(bool value = true);
+
   CoincenterCommand& setPercentageAmount(bool value = true);
   CoincenterCommand& withBalanceInUse(bool value = true);
 
@@ -80,6 +82,9 @@ class CoincenterCommand {
   bool isPercentageAmount() const { return _isPercentageAmount; }
   bool withBalanceInUse() const { return _withBalanceInUse; }
 
+  /// Only for auto trade command, other ones have their simulation mode in their options
+  bool isSimulation() const { return _isSimulation; }
+
   const ReplayOptions& replayOptions() const { return std::get<ReplayOptions>(_specialOptions); }
 
   std::string_view getJsonConfigFile() const { return std::get<std::string_view>(_specialOptions); }
@@ -105,6 +110,7 @@ class CoincenterCommand {
   CoincenterCommandType _type;
   bool _isPercentageAmount = false;
   bool _withBalanceInUse = false;
+  bool _isSimulation = false;
 };
 
 }  // namespace cct

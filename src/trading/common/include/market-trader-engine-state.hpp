@@ -11,6 +11,8 @@
 #include "monetaryamount.hpp"
 #include "opened-order.hpp"
 #include "stringconv.hpp"
+#include "timedef.hpp"
+#include "tradeinfo.hpp"
 #include "trader-command.hpp"
 
 namespace cct {
@@ -46,6 +48,14 @@ class MarketTraderEngineState {
 
   auto nextOrderId() { return IntegralToString(++_nextOrderId); }
 
+  int32_t lastOrderId() const { return _nextOrderId; }
+
+  /// Update the orders from the status of an order placed by an order executor.
+  /// @param order the order before this update
+  /// @return the updated closed order, or nullptr if nothing has been matched since the previous update
+  const ClosedOrder* updateExecutedOrder(const OpenedOrder& order, const api::OrderInfo& orderInfo,
+                                         TimePoint updateTime);
+
   void adjustOpenedOrderRemainingVolume(const OpenedOrder& matchedOrder, MonetaryAmount newMatchedVolume);
 
   void countMatchedPart(const schema::ExchangeConfig& exchangeConfig, const OpenedOrder& matchedOrder,
@@ -65,6 +75,6 @@ class MarketTraderEngineState {
   MonetaryAmount _availableQuoteAmount;
   OpenedOrderVector _openedOrders;
   ClosedOrderVector _closedOrders;
-  int _nextOrderId{};
+  int32_t _nextOrderId{};
 };
 }  // namespace cct

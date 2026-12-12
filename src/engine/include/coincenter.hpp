@@ -152,8 +152,9 @@ class Coincenter {
   ReplayResults replay(const AbstractMarketTraderFactory& marketTraderFactory, const ReplayOptions& replayOptions,
                        Market market, ExchangeNameSpan exchangeNames);
 
-  /// Run auto trade.
-  void autoTrade(const AutoTradeOptions& autoTradeOptions);
+  /// Trades the configured markets in live mode, until a stop signal is received or until a stop criterion is reached
+  /// for each of them. At the end, opened orders are cancelled, and the results of all markets are returned.
+  AutoTradeResults autoTrade(const AutoTradeOptions& autoTradeOptions);
 
   /// Dumps the content of all file caches in data directory to save cURL queries.
   void updateFileCaches() const;

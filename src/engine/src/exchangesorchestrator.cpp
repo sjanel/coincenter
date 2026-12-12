@@ -12,6 +12,7 @@
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "balanceoptions.hpp"
@@ -257,6 +258,21 @@ WalletPerExchange ExchangesOrchestrator::getDepositInfo(ExchangeNameSpan private
   return ret;
 }
 
+namespace {
+/// Returns the result of a query on an exchange. If it fails, the error is logged and an empty result is returned, so
+/// that the results of the other exchanges are not lost.
+template <class QueryFunc>
+std::invoke_result_t<QueryFunc> QueryOrEmptyResult(const Exchange& exchange, std::string_view description,
+                                                   QueryFunc queryFunc) {
+  try {
+    return queryFunc();
+  } catch (const std::exception& e) {
+    log::error("Unable to {} on {}_{}: {}", description, exchange.name(), exchange.keyName(), e.what());
+  }
+  return {};
+}
+}  // namespace
+
 ClosedOrdersPerExchange ExchangesOrchestrator::getClosedOrders(ExchangeNameSpan privateExchangeNames,
                                                                const OrdersConstraints& closedOrdersConstraints) {
   log::info("Query closed orders matching {} on {}", closedOrdersConstraints,
@@ -266,7 +282,9 @@ ClosedOrdersPerExchange ExchangesOrchestrator::getClosedOrders(ExchangeNameSpan 
 
   ClosedOrdersPerExchange ret(selectedExchanges.size());
   _threadPool.parallelTransform(selectedExchanges, ret.begin(), [&](Exchange* exchange) {
-    return std::make_pair(exchange, ClosedOrderSet(exchange->apiPrivate().queryClosedOrders(closedOrdersConstraints)));
+    return std::make_pair(exchange, QueryOrEmptyResult(*exchange, "query closed orders", [&] {
+                            return ClosedOrderSet(exchange->apiPrivate().queryClosedOrders(closedOrdersConstraints));
+                          }));
   });
 
   return ret;
@@ -281,7 +299,9 @@ OpenedOrdersPerExchange ExchangesOrchestrator::getOpenedOrders(ExchangeNameSpan 
 
   OpenedOrdersPerExchange ret(selectedExchanges.size());
   _threadPool.parallelTransform(selectedExchanges, ret.begin(), [&](Exchange* exchange) {
-    return std::make_pair(exchange, OpenedOrderSet(exchange->apiPrivate().queryOpenedOrders(openedOrdersConstraints)));
+    return std::make_pair(exchange, QueryOrEmptyResult(*exchange, "query opened orders", [&] {
+                            return OpenedOrderSet(exchange->apiPrivate().queryOpenedOrders(openedOrdersConstraints));
+                          }));
   });
 
   return ret;
@@ -295,7 +315,9 @@ NbCancelledOrdersPerExchange ExchangesOrchestrator::cancelOrders(ExchangeNameSpa
       ExchangeRetriever::Order::kInitial, privateExchangeNames, ExchangeRetriever::Filter::kWithAccountWhenEmpty);
   NbCancelledOrdersPerExchange nbOrdersCancelled(selectedExchanges.size());
   _threadPool.parallelTransform(selectedExchanges, nbOrdersCancelled.begin(), [&](Exchange* exchange) {
-    return std::make_pair(exchange, exchange->apiPrivate().cancelOpenedOrders(ordersConstraints));
+    return std::make_pair(exchange, QueryOrEmptyResult(*exchange, "cancel opened orders", [&] {
+                            return exchange->apiPrivate().cancelOpenedOrders(ordersConstraints);
+                          }));
   });
 
   return nbOrdersCancelled;

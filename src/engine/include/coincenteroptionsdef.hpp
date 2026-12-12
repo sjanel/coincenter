@@ -493,8 +493,16 @@ struct CoincenterAllowedOptions : private CoincenterCmdLineOptionsDefinitions {
         "- 'market' : the market to trade onto\n"
         "- 'baseStartAmount', 'quoteStartAmount' : the starting amounts in base and quote currencies of the market "
         "(can be a percentage of available amount, for instance '50%EUR')\n"
-        "- 'exchange' : exchange with account key (not needed if not ambiguous)"},
+        "- 'exchange' : exchange with account key (not needed if not ambiguous)\n"
+        "- 'tradeMode' : 'simulation' (default) or 'real' to place real orders on the accounts\n"
+        "- 'stopCriteria' : conditions that end the trading of the market\n"
+        "Results are printed at the end."},
        &OptValueType::autoTrade},
+      {{{"Automation", 8004},
+        "--sim",
+        "",
+        "Simulate the orders of all markets in auto-trade, even the ones whose 'tradeMode' is 'real'."},
+       &OptValueType::isSimulation},
       {{{"Monitoring", 9000},
         "--monitoring",
         "",

@@ -71,6 +71,8 @@ class UpbitPrivate : public ExchangePrivate {
   InitiatedWithdrawInfo launchWithdraw(MonetaryAmount grossAmount, Wallet&& destinationWallet) override;
 
  private:
+  friend class UpbitPrivateOrdersTest;
+
   struct TradableCurrenciesFunc {
     CurrencyExchangeFlatSet operator()();
 

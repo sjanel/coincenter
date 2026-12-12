@@ -111,7 +111,7 @@ class QueryResultPrinter {
                              const MarketTimestampSetsPerExchange& marketTimestampSetsPerExchange);
 
   void printMarketTradingResults(TimeWindow inputTimeWindow, const ReplayResults& replayResults,
-                                 CoincenterCommandType commandType) const;
+                                 CoincenterCommandType commandType, bool isSimulationMode = false) const;
 
  private:
   void printTrades(const TradeResultPerExchange& tradeResultPerExchange, MonetaryAmount amount, bool isPercentageTrade,

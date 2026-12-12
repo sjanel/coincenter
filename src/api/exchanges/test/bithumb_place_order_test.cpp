@@ -70,6 +70,17 @@ TEST_F(BithumbPrivateAPIPlaceOrderTest, PlaceOrderShortenDecimals) {
   EXPECT_EQ(placeOrderInfo.orderId, "ID0001");
 }
 
+// The order is placed, its id should not be lost if its status cannot be queried just after
+TEST_F(BithumbPrivateAPIPlaceOrderTest, OrderIdIsKeptIfStatusQueryFails) {
+  setOverridenQueryResponses(
+      {{"/trade/place?endpoint=%2Ftrade%2Fplace&order_currency=ETH&payment_currency=EUR&type=ask&price=1500&units=2",
+        R"({"status":"0000","order_id":"ID0001"})"}});
+
+  PlaceOrderInfo placeOrderInfo = placeOrder(MonetaryAmount("2ETH"), MonetaryAmount("1500EUR"), TradeSide::sell);
+  EXPECT_EQ(placeOrderInfo.orderId, "ID0001");
+  EXPECT_FALSE(placeOrderInfo.isClosed());
+}
+
 TEST_F(BithumbPrivateAPIPlaceOrderTest, NoPlaceOrderTooSmallAmount) {
   setOverridenQueryResponses(
       {/// Place order, with high number of decimals

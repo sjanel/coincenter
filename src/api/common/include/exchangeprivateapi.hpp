@@ -1,5 +1,6 @@
 #pragma once
 
+#include <exception>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -9,6 +10,7 @@
 #include "balanceportfolio.hpp"
 #include "cache-file-updator-interface.hpp"
 #include "cachedresultvault.hpp"
+#include "cct_log.hpp"
 #include "currencycode.hpp"
 #include "currencyexchangeflatset.hpp"
 #include "depositsconstraints.hpp"
@@ -121,6 +123,27 @@ class ExchangePrivate : public CacheFileUpdatorInterface {
   /// Returns the amounts actually traded with the final amount balance on this currency
   TradedAmountsVectorWithFinalAmount queryDustSweeper(CurrencyCode currencyCode);
 
+  /// Place an order in mode fire and forget.
+  /// When this method ends, order should be successfully placed in the exchange, or if not possible (for instance, too
+  /// small volume) return a closed PlaceOrderInfo.
+  /// An exception is thrown if the query fails: the order may have been placed nevertheless.
+  /// This method will not be called in simulation mode if the exchange does not support it (ie: when
+  /// isSimulatedOrderSupported == false)
+  /// @param from the remaining from amount to trade
+  virtual PlaceOrderInfo placeOrder(MonetaryAmount from, MonetaryAmount volume, MonetaryAmount price,
+                                    const TradeInfo& tradeInfo) = 0;
+
+  /// Cancel given order id and return its possible matched amounts.
+  /// When this methods ends, order should be successfully cancelled and its matched parts returned definitely (trade
+  /// automaton will not come back on this order later on)
+  /// An exception is thrown if the status of the order is unknown.
+  virtual OrderInfo cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) = 0;
+
+  /// Query an order and return and 'OrderInfo' with its matched parts and if it is closed or not (closed means that its
+  /// status and matched parts will not evolve in the future).
+  /// An exception is thrown if the status of the order is unknown, it should never be returned as closed in this case.
+  virtual OrderInfo queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) = 0;
+
   /// Builds an ExchangeName wrapping the exchange and the key name
   ExchangeName exchangeName() const { return ExchangeName(_exchangePublic.exchangeNameEnum(), _apiKey.name()); }
 
@@ -135,23 +158,20 @@ class ExchangePrivate : public CacheFileUpdatorInterface {
   /// support this query parameter)
   virtual bool isSimulatedOrderSupported() const = 0;
 
-  /// Place an order in mode fire and forget.
-  /// When this method ends, order should be successfully placed in the exchange, or if not possible (for instance, too
-  /// small volume) return a closed PlaceOrderInfo.
-  /// This method will not be called in simulation mode if the exchange does not support it (ie: when
-  /// isSimulatedOrderSupported == false)
-  /// @param from the remaining from amount to trade
-  virtual PlaceOrderInfo placeOrder(MonetaryAmount from, MonetaryAmount volume, MonetaryAmount price,
-                                    const TradeInfo& tradeInfo) = 0;
-
-  /// Cancel given order id and return its possible matched amounts.
-  /// When this methods ends, order should be successfully cancelled and its matched parts returned definitely (trade
-  /// automaton will not come back on this order later on)
-  virtual OrderInfo cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) = 0;
-
-  /// Query an order and return and 'OrderInfo' with its matched parts and if it is closed or not (closed means that its
-  /// status and matched parts will not evolve in the future).
-  virtual OrderInfo queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) = 0;
+  /// Returns the status of an order that has just been placed, given by 'queryStatus'.
+  /// If it throws, the order is returned as opened without any matched amount, so that its id is not lost by the
+  /// caller.
+  template <class QueryStatusFunc>
+  static OrderInfo QueryPlacedOrderInfo(const TradeContext& tradeContext, OrderIdView orderId,
+                                        QueryStatusFunc queryStatus) {
+    try {
+      return queryStatus();
+    } catch (const std::exception& e) {
+      log::error("Order '{}' has been placed on {}, but its status is unknown: {}", orderId, tradeContext.market,
+                 e.what());
+    }
+    return OrderInfo{TradedAmounts(tradeContext.fromCur(), tradeContext.toCur())};
+  }
 
   /// Orders a withdraw in mode fire and forget.
   virtual InitiatedWithdrawInfo launchWithdraw(MonetaryAmount grossAmount, Wallet&& destinationWallet) = 0;
@@ -161,7 +181,11 @@ class ExchangePrivate : public CacheFileUpdatorInterface {
   virtual ReceivedWithdrawInfo queryWithdrawDelivery(const InitiatedWithdrawInfo& initiatedWithdrawInfo,
                                                      const SentWithdrawInfo& sentWithdrawInfo);
 
+  /// Trades on a single market. If a query fails the trade is interrupted, and what has been traded so far is returned.
   TradedAmounts marketTrade(MonetaryAmount from, const TradeOptions& tradeOptions, Market mk);
+
+  void marketTradeProcess(MonetaryAmount from, const TradeOptions& tradeOptions, Market mk,
+                          TradedAmounts& totalTradedAmounts);
 
   PermanentRequestOptions::Builder permanentHttpRequestOptionsBuilder() const;
 

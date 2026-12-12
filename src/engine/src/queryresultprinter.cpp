@@ -1534,7 +1534,7 @@ void QueryResultPrinter::printMarketsForReplay(TimeWindow timeWindow,
 }
 
 void QueryResultPrinter::printMarketTradingResults(TimeWindow inputTimeWindow, const ReplayResults& replayResults,
-                                                   CoincenterCommandType commandType) const {
+                                                   CoincenterCommandType commandType, bool isSimulationMode) const {
   auto jsonObj = MarketTradingResultsJson(inputTimeWindow, replayResults, commandType);
   switch (_apiOutputType) {
     case ApiOutputType::table: {
@@ -1598,7 +1598,7 @@ void QueryResultPrinter::printMarketTradingResults(TimeWindow inputTimeWindow, c
     case ApiOutputType::off:
       break;
   }
-  logActivity(commandType, jsonObj);
+  logActivity(commandType, jsonObj, isSimulationMode);
 }
 
 void QueryResultPrinter::printTable(const SimpleTable& table) const {

@@ -38,7 +38,9 @@ class AutoTradeOptions {
 
   AutoTradeOptions() noexcept = default;
 
-  explicit AutoTradeOptions(schema::AutoTradeConfig&& autoTradeConfig);
+  /// Creates the options from given configuration, an exception is thrown if a stop criterion is invalid.
+  /// @param forceSimulation if true, orders of all markets are simulated whatever their configured trade mode.
+  explicit AutoTradeOptions(schema::AutoTradeConfig&& autoTradeConfig, bool forceSimulation = false);
 
   auto begin() const { return _autoTradeConfig.begin(); }
   auto end() const { return _autoTradeConfig.end(); }
@@ -49,6 +51,9 @@ class AutoTradeOptions {
 
   /// Tells whether at least one start amount is a percentage of the available amount of the accounts.
   bool hasPercentageStartAmounts() const;
+
+  /// Tells whether real orders are placed on the accounts for at least one market.
+  bool hasRealTradeMode() const;
 
   AccountAutoTradeOptionsPtrVector accountAutoTradeOptionsPtr(std::string_view publicExchangeName) const;
 

@@ -167,4 +167,24 @@ TimePoint StringToTimeISO8601UTC(const char* begPtr, const char* endPtr) {
   return ts;
 }
 
+TimePoint StringToTimeISO8601WithOffset(std::string_view timeStr) {
+  static constexpr std::string_view::size_type kSecondsEndPos = 19;  // size of 'YYYY-MM-DDTHH:MM:SS'
+
+  const TimePoint localTime = StringToTimeISO8601UTC(timeStr.substr(0, kSecondsEndPos));
+  const std::string_view offsetStr = timeStr.substr(kSecondsEndPos);
+  if (offsetStr.empty() || offsetStr == "Z") {
+    return localTime;
+  }
+
+  static constexpr std::string_view::size_type kOffsetSize = 6;  // size of '+HH:MM'
+  if (offsetStr.size() != kOffsetSize || (offsetStr[0] != '+' && offsetStr[0] != '-') || offsetStr[3] != ':') {
+    throw invalid_argument("Invalid offset from UTC in time string '{}'", timeStr);
+  }
+
+  const Duration offset = std::chrono::hours{StringToIntegral<int>(offsetStr.substr(1, 2))} +
+                          std::chrono::minutes{StringToIntegral<int>(offsetStr.substr(4, 2))};
+
+  return offsetStr[0] == '+' ? localTime - offset : localTime + offset;
+}
+
 }  // namespace cct

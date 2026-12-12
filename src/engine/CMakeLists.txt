@@ -10,6 +10,15 @@ target_link_libraries(coincenter_engine PUBLIC coincenter_trading-algorithms)
 target_link_libraries(coincenter_engine PUBLIC coincenter_trading-common)
 
 add_unit_test(
+  accounts-order-executor_test
+  test/accounts-order-executor_test.cpp
+  LIBRARIES
+  coincenter_engine
+  DIRECTORIES
+  ../api/common/test/include
+)
+
+add_unit_test(
   auto-trade-processor_test
   test/auto-trade-processor_test.cpp
   LIBRARIES
@@ -28,6 +37,13 @@ add_unit_test(
 add_unit_test(
   coincentercommandfactory_test
   test/coincentercommandfactory_test.cpp
+  LIBRARIES
+  coincenter_engine
+)
+
+add_unit_test(
+  coincentercommands_test
+  test/coincentercommands_test.cpp
   LIBRARIES
   coincenter_engine
 )

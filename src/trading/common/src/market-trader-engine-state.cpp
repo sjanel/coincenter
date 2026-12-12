@@ -5,6 +5,7 @@
 #include <span>
 #include <utility>
 
+#include "abstract-order-executor.hpp"
 #include "cct_exception.hpp"
 #include "closed-order.hpp"
 #include "exchange-config.hpp"
@@ -13,6 +14,8 @@
 #include "opened-order.hpp"
 #include "stringconv.hpp"
 #include "timedef.hpp"
+#include "tradedamounts.hpp"
+#include "tradeinfo.hpp"
 #include "trader-command.hpp"
 #include "tradeside.hpp"
 
@@ -93,6 +96,50 @@ void MarketTraderEngineState::countMatchedPart(const schema::ExchangeConfig& exc
   } else {
     _closedOrders.push_back(std::move(newClosedOrder));
   }
+}
+
+const ClosedOrder* MarketTraderEngineState::updateExecutedOrder(const OpenedOrder& order,
+                                                                const api::OrderInfo& orderInfo, TimePoint updateTime) {
+  const auto hasSameId = [&order](const auto& other) { return other.id() == order.id(); };
+
+  const TradedAmounts& tradedAmounts = orderInfo.tradedAmounts;
+  const MonetaryAmount matchedVolume = MatchedVolume(order.side(), tradedAmounts);
+
+  const ClosedOrder* pUpdatedClosedOrder = nullptr;
+  if (matchedVolume != 0 && matchedVolume != order.matchedVolume()) {
+    const MonetaryAmount quoteAmount = order.side() == TradeSide::sell ? tradedAmounts.to : tradedAmounts.from;
+    ClosedOrder closedOrder(order.id(), matchedVolume, quoteAmount / matchedVolume.toNeutral(), order.placedTime(),
+                            updateTime, order.side());
+
+    // Traded amounts are the total of the order, so the new closed order replaces the previous one
+    const auto closedOrderIt = std::ranges::find_if(_closedOrders.rbegin(), _closedOrders.rend(), hasSameId);
+    if (closedOrderIt == _closedOrders.rend()) {
+      pUpdatedClosedOrder = &_closedOrders.emplace_back(std::move(closedOrder));
+    } else {
+      *closedOrderIt = std::move(closedOrder);
+      pUpdatedClosedOrder = &*closedOrderIt;
+    }
+  }
+
+  const auto openedOrderIt = std::ranges::find_if(_openedOrders, hasSameId);
+  if (orderInfo.isClosed) {
+    if (openedOrderIt != _openedOrders.end()) {
+      _openedOrders.erase(openedOrderIt);
+    }
+  } else {
+    // The matched volume may be larger than the original one if the order is matched at a better price than expected
+    const MonetaryAmount zeroVolume(0, order.market().base());
+    const MonetaryAmount remainingVolume = std::max(order.originalVolume() - matchedVolume, zeroVolume);
+    OpenedOrder openedOrder(order.id(), zeroVolume + matchedVolume, remainingVolume, order.price(), order.placedTime(),
+                            order.side());
+    if (openedOrderIt == _openedOrders.end()) {
+      _openedOrders.push_back(std::move(openedOrder));
+    } else {
+      *openedOrderIt = std::move(openedOrder);
+    }
+  }
+
+  return pUpdatedClosedOrder;
 }
 
 void MarketTraderEngineState::cancelOpenedOrder(int32_t orderId) {

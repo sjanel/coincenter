@@ -471,6 +471,13 @@ template <>
 struct from<JSON, ::cct::MonetaryAmount> {
   template <auto Opts, class It, class End>
   static void op(auto&& value, is_context auto&&, It&& it, End&& end) noexcept {
+    // Some exchanges return null for unknown amounts (price of a market order for instance)
+    static constexpr std::string_view kNull = "null";
+    if (std::string_view(it, end).starts_with(kNull)) {
+      value = ::cct::MonetaryAmount();
+      it += kNull.size();
+      return;
+    }
     // used as a value. As a key, the first quote will not be present.
     auto endIt = std::find(*it == '"' ? ++it : it, end, '"');
     value = ::cct::MonetaryAmount(std::string_view(it, endIt));

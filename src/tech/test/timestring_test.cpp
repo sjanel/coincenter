@@ -66,6 +66,23 @@ TEST(TimeStringTest, FromToString) {
   EXPECT_EQ(TimeToString(now), TimeToString(StringToTime(TimeToString(now).c_str())));
 }
 
+TEST(TimeStringTest, StringToTimeISO8601WithOffset) {
+  const TimePoint expected = sys_days{year{2019} / 1 / 4} + hours{4} + minutes{48} + seconds{9};
+
+  EXPECT_EQ(StringToTimeISO8601WithOffset("2019-01-04T13:48:09+09:00"), expected);
+  EXPECT_EQ(StringToTimeISO8601WithOffset("2019-01-04T01:18:09-03:30"), expected);
+  EXPECT_EQ(StringToTimeISO8601WithOffset("2019-01-04T04:48:09Z"), expected);
+  EXPECT_EQ(StringToTimeISO8601WithOffset("2019-01-04T04:48:09"), expected);
+
+  // Day is different in UTC
+  EXPECT_EQ(StringToTimeISO8601WithOffset("2019-01-01T08:00:00+09:00"),
+            TimePoint(sys_days{year{2018} / 12 / 31} + hours{23}));
+
+  EXPECT_THROW(StringToTimeISO8601WithOffset("2019-01-04"), invalid_argument);
+  EXPECT_THROW(StringToTimeISO8601WithOffset("2019-01-04T13:48:09+0900"), invalid_argument);
+  EXPECT_THROW(StringToTimeISO8601WithOffset("2019-01-04T13:48:09 09:00"), invalid_argument);
+}
+
 TEST(TimeStringIso8601UTCTest, BasicIso8601Format) {
   char buf[32];
   TimePoint tp = std::chrono::sys_days{std::chrono::year{2025} / 8 / 14} + std::chrono::hours{12} +

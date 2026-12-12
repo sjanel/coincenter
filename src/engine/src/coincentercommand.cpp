@@ -127,6 +127,14 @@ CoincenterCommand& CoincenterCommand::withBalanceInUse(bool value) {
   return *this;
 }
 
+CoincenterCommand& CoincenterCommand::setSimulation(bool value) {
+  if (_type != CoincenterCommandType::AutoTrade) {
+    throw exception("Simulation can only be set for auto trade command");
+  }
+  _isSimulation = value;
+  return *this;
+}
+
 CoincenterCommand& CoincenterCommand::setReplayOptions(ReplayOptions replayOptions) {
   _specialOptions = std::move(replayOptions);
   return *this;

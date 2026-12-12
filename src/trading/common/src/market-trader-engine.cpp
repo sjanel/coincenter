@@ -1,18 +1,26 @@
 #include "market-trader-engine.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
 #include "abstract-market-trader.hpp"
+#include "abstract-order-executor.hpp"
 #include "cct_exception.hpp"
 #include "cct_log.hpp"
+#include "cct_vector.hpp"
+#include "closed-order.hpp"
+#include "enum-string.hpp"
 #include "exchange-config.hpp"
+#include "exchange-name-enum.hpp"
 #include "exchange-tradefees-config.hpp"
 #include "market-data-view.hpp"
 #include "market-order-book-vector.hpp"
@@ -20,16 +28,29 @@
 #include "market.hpp"
 #include "marketorderbook.hpp"
 #include "monetaryamount.hpp"
+#include "opened-order.hpp"
 #include "priceoptionsdef.hpp"
 #include "public-trade-vector.hpp"
 #include "publictrade.hpp"
+#include "stringconv.hpp"
 #include "timedef.hpp"
 #include "timestring.hpp"
 #include "trade-range-stats.hpp"
+#include "tradeinfo.hpp"
 #include "trader-command.hpp"
 #include "tradeside.hpp"
 
 namespace cct {
+
+namespace {
+/// Number of successive orders without any match after which we give up to sell the bought amount. An order can be
+/// rejected because its amount is too small (it's then useless to insist), but also because of a temporary issue.
+constexpr int kNbMaxUnmatchedClosingOrders = 20;
+
+/// Opened orders should really not be left on the exchange, insist if they cannot be cancelled.
+constexpr int kNbMaxFinalCancelTries = 15;
+constexpr std::chrono::seconds kDurationBetweenFinalCancelTries{1};
+}  // namespace
 
 MarketTraderEngine::MarketTraderEngine(const schema::ExchangeConfig& exchangeConfig, Market market,
                                        MonetaryAmount startAmountBase, MonetaryAmount startAmountQuote)
@@ -49,6 +70,14 @@ void MarketTraderEngine::registerMarketTrader(std::unique_ptr<AbstractMarketTrad
     throw exception("Cannot register twice a market trader to this MarketTraderEngine");
   }
   _marketTrader.swap(marketTrader);
+}
+
+void MarketTraderEngine::startLiveMode(ExchangeNameEnum exchangeNameEnum, ProfitAndLossBounds profitAndLossBounds,
+                                       std::unique_ptr<AbstractOrderExecutor> orderExecutor) {
+  _exchangeNameEnum = exchangeNameEnum;
+  _profitAndLossBounds = profitAndLossBounds;
+  _orderExecutor = std::move(orderExecutor);
+  _isLive = true;
 }
 
 namespace {
@@ -149,8 +178,14 @@ TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrd
     tradeRangeStats.publicTradeStats.timeWindow = TimeWindow(publicTrades.front().time(), publicTrades.back().time());
   }
 
-  log::info("[{}] at {} on {} replaying {} order books and {} trades", _marketTrader->name(),
-            TimeToString(fromOrderBooksTime), _market, marketOrderBooks.size(), publicTrades.size());
+  // There is one call per turn in live mode
+  log::log(_isLive ? log::level::debug : log::level::info, "[{}] at {} on {} replaying {} order books and {} trades",
+           _marketTrader->name(), TimeToString(fromOrderBooksTime), _market, marketOrderBooks.size(),
+           publicTrades.size());
+
+  if (_startValue.isDefault()) {
+    _startValue = _startAmountQuote + (_startAmountBase.toNeutral() * marketOrderBooks.front().highestBidPrice());
+  }
 
   // Append the new order books to the ones kept from previous calls, as the market trader may need some history which
   // is not in the given range (live mode provides order books one by one).
@@ -167,42 +202,18 @@ TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrd
     // First check opened orders status with new market order book data that may match some
     checkOpenedOrdersMatching(marketOrderBook);
 
-    // We expect market data (order books and trades) to be sorted by time.
-    // Advance the market data view iterator until including all data until last market order book time stamp.
-    marketDataView.advance(advanceHistory(orderBookPos));
+    if (_status == Status::kTrading && isProfitAndLossOutOfBounds(marketOrderBook)) {
+      _status = Status::kClosingPosition;
+    }
 
-    // Call the user algorithm trading engine and retrieve its decision for next move
-    const TraderCommand traderCommand = _marketTrader->trade(marketDataView);
+    if (_status == Status::kTrading) {
+      // We expect market data (order books and trades) to be sorted by time.
+      // Advance the market data view iterator until including all data until last market order book time stamp.
+      marketDataView.advance(advanceHistory(orderBookPos));
 
-    switch (traderCommand.type()) {
-      case TraderCommand::Type::kWait:
-        break;
-      case TraderCommand::Type::kBuy: {
-        const MonetaryAmount from = _marketTraderEngineState.computeBuyFrom(traderCommand);
-
-        if (from != 0) {
-          // Attempt to place an order without any available amount, do nothing instead
-          buy(marketOrderBook, from, traderCommand.priceStrategy());
-        }
-        break;
-      }
-      case TraderCommand::Type::kSell: {
-        const MonetaryAmount volume = _marketTraderEngineState.computeSellVolume(traderCommand);
-
-        if (volume != 0) {
-          // Attempt to place an order without any available amount, do nothing instead
-          sell(marketOrderBook, volume, traderCommand.priceStrategy());
-        }
-        break;
-      }
-      case TraderCommand::Type::kUpdatePrice:
-        updatePrice(marketOrderBook, traderCommand);
-        break;
-      case TraderCommand::Type::kCancel:
-        cancelCommand(traderCommand.orderId());
-        break;
-      default:
-        throw exception("Unsupported trader command {}", static_cast<int>(traderCommand.type()));
+      executeMarketTraderCommand(marketOrderBook, marketDataView);
+    } else if (_status == Status::kClosingPosition) {
+      closePosition(marketOrderBook);
     }
   }
 
@@ -213,125 +224,297 @@ TradeRangeStats MarketTraderEngine::tradeRange(MarketOrderBookVector&& marketOrd
   return tradeRangeStats;
 }
 
-MarketTradingResult MarketTraderEngine::finalizeAndComputeResult() {
-  _marketTraderEngineState.cancelAllOpenedOrders();
+void MarketTraderEngine::executeMarketTraderCommand(const MarketOrderBook& marketOrderBook,
+                                                    const MarketDataView& marketDataView) {
+  // Call the user algorithm trading engine and retrieve its decision for next move
+  const TraderCommand traderCommand = _marketTrader->trade(marketDataView);
+
+  switch (traderCommand.type()) {
+    case TraderCommand::Type::kWait:
+      break;
+    case TraderCommand::Type::kBuy: {
+      const MonetaryAmount from = _marketTraderEngineState.computeBuyFrom(traderCommand);
+
+      if (from > 0) {
+        // Attempt to place an order without any available amount, do nothing instead
+        buy(marketOrderBook, from, traderCommand.priceStrategy());
+      }
+      break;
+    }
+    case TraderCommand::Type::kSell: {
+      const MonetaryAmount volume = _marketTraderEngineState.computeSellVolume(traderCommand);
+
+      if (volume > 0) {
+        // Attempt to place an order without any available amount, do nothing instead
+        sell(marketOrderBook, volume, traderCommand.priceStrategy());
+      }
+      break;
+    }
+    case TraderCommand::Type::kUpdatePrice:
+      updatePrice(marketOrderBook, traderCommand);
+      break;
+    case TraderCommand::Type::kCancel:
+      cancelCommand(traderCommand.orderId());
+      break;
+    default:
+      throw exception("Unsupported trader command {}", static_cast<int>(traderCommand.type()));
+  }
+}
+
+MonetaryAmount MarketTraderEngine::computeProfitAndLoss(const MarketOrderBook& marketOrderBook) const {
+  MonetaryAmount baseAmountDelta = _marketTraderEngineState.availableBaseAmount() - _startAmountBase;
+  MonetaryAmount quoteAmountDelta = _marketTraderEngineState.availableQuoteAmount() - _startAmountQuote;
+
+  for (const OpenedOrder& openedOrder : _marketTraderEngineState.openedOrders()) {
+    if (openedOrder.side() == TradeSide::sell) {
+      baseAmountDelta += openedOrder.remainingVolume();
+    } else {
+      quoteAmountDelta += openedOrder.remainingVolume().toNeutral() * openedOrder.price();
+    }
+  }
 
   // How to compute gain / losses ?
   // Let's say we have {x1 XXX + y1 YYY} at the beginning, XXX-YYY being the market,
   // and {x2 XXX + y2 YYY} at the end.
   // The idea is that we speculate on the YYY currency on this market (we want to increase our YYY amount).
   // The formula used to compute gains / losses is the following:
-  //   (y2 - y1) YYY + conversion((x2 - x1) XXX)->YYY +  at market price of the last market order book.
+  //   (y2 - y1) YYY + conversion((x2 - x1) XXX)->YYY +  at market price of given market order book.
+  const auto [_, avgPrice] = marketOrderBook.avgPriceAndMatchedAmountTaker(baseAmountDelta.abs());
 
-  MonetaryAmount quoteAmountDelta = _marketTraderEngineState.availableQuoteAmount() - _startAmountQuote;
-  MonetaryAmount baseAmountDelta = _marketTraderEngineState.availableBaseAmount() - _startAmountBase;
+  return quoteAmountDelta + (baseAmountDelta.toNeutral() * avgPrice);
+}
 
+bool MarketTraderEngine::isProfitAndLossOutOfBounds(const MarketOrderBook& marketOrderBook) const {
+  if (!_isLive || _startValue == 0) {
+    return false;
+  }
+
+  const MonetaryAmount profitAndLoss = computeProfitAndLoss(marketOrderBook);
+  const double percentage = (100 * profitAndLoss.toDouble()) / _startValue.toDouble();
+  if (percentage > _profitAndLossBounds.minPercentage && percentage < _profitAndLossBounds.maxPercentage) {
+    return false;
+  }
+
+  log::warn("[{}] on {} ({}) stops because its profit and loss is {} ({:.2f} % of {})", _marketTrader->name(), _market,
+            EnumToString(_exchangeNameEnum), profitAndLoss, percentage, _startValue);
+  return true;
+}
+
+void MarketTraderEngine::closePosition(const MarketOrderBook& marketOrderBook) {
+  cancelAllOrders();
+
+  // Start base amount is not sold: the profit and loss does not depend on the price anymore without the bought amount
+  const auto computeBoughtAmount = [this] { return _marketTraderEngineState.availableBaseAmount() - _startAmountBase; };
+  const auto hasOpenedOrders = [this] { return !_marketTraderEngineState.openedOrders().empty(); };
+
+  if (hasOpenedOrders()) {
+    // Their amounts are not known yet, wait for next turn
+    return;
+  }
+
+  const MonetaryAmount boughtAmount = computeBoughtAmount();
+  if (boughtAmount > 0) {
+    if (_nbUnmatchedClosingOrders != 0 && boughtAmount < _lastClosingAmount) {
+      // Previous order has been matched, at least partially
+      _nbUnmatchedClosingOrders = 0;
+    }
+    if (_nbUnmatchedClosingOrders >= kNbMaxUnmatchedClosingOrders) {
+      log::error("[{}] on {} ({}) is unable to sell the remaining {} after {} tries", _marketTrader->name(), _market,
+                 EnumToString(_exchangeNameEnum), boughtAmount, _nbUnmatchedClosingOrders);
+      _status = Status::kStopped;
+      return;
+    }
+
+    ++_nbUnmatchedClosingOrders;
+    _lastClosingAmount = boughtAmount;
+
+    // It may be matched only partially if the order book is too small, the remaining part is sold at next turns
+    sell(marketOrderBook, boughtAmount, PriceStrategy::taker);
+  }
+
+  if (!hasOpenedOrders() && computeBoughtAmount() <= 0) {
+    _status = Status::kStopped;
+  }
+}
+
+bool MarketTraderEngine::tryCancelAllOrders() {
+  cancelAllOrders();
+
+  const auto hasOpenedOrders = [this] { return !_marketTraderEngineState.openedOrders().empty(); };
+  if (hasOpenedOrders()) {
+    // Only possible with an order executor. The cancel also fails if the order has just been closed.
+    queryExecutedOrders(Clock::now());
+  }
+  return !hasOpenedOrders();
+}
+
+void CancelAllOrders(std::span<MarketTraderEngine* const> marketTraderEngines) {
+  vector<MarketTraderEngine*> remainingEngines(marketTraderEngines.begin(), marketTraderEngines.end());
+  for (int tryPos = 0; tryPos < kNbMaxFinalCancelTries; ++tryPos) {
+    if (tryPos != 0) {
+      std::this_thread::sleep_for(kDurationBetweenFinalCancelTries);
+    }
+    const auto [first, last] = std::ranges::remove_if(remainingEngines, [](MarketTraderEngine* pEngine) {
+      try {
+        return pEngine->tryCancelAllOrders();
+      } catch (const std::exception& e) {
+        log::error("Unable to cancel the orders of {}: {}", pEngine->market(), e.what());
+        return false;
+      }
+    });
+    remainingEngines.erase(first, last);
+    if (remainingEngines.empty()) {
+      break;
+    }
+  }
+}
+
+MarketTradingResult MarketTraderEngine::finalizeAndComputeResult() {
+  tryCancelAllOrders();
+
+  for (const OpenedOrder& openedOrder : _marketTraderEngineState.openedOrders()) {
+    log::error("[{}] on {} ({}) is unable to cancel {} order {} of {} @ {}, please check it manually",
+               _marketTrader->name(), _market, EnumToString(_exchangeNameEnum), EnumToString(openedOrder.side()),
+               openedOrder.id(), openedOrder.originalVolume(), openedOrder.price());
+  }
+
+  MonetaryAmount profitAndLoss(0, _market.quote());
   if (_lastMarketOrderBook.market().isNeutral()) {
     log::debug("Calling finalize on a market trader engine that has not been run");
   } else {
-    auto [_, avgPrice] = _lastMarketOrderBook.avgPriceAndMatchedAmountTaker(baseAmountDelta.abs());
-
-    quoteAmountDelta += baseAmountDelta.toNeutral() * avgPrice;
+    profitAndLoss = computeProfitAndLoss(_lastMarketOrderBook);
   }
 
   const auto closedOrdersSpan = _marketTraderEngineState.closedOrders();
 
-  return {_marketTrader->name(), _startAmountBase, _startAmountQuote, quoteAmountDelta,
+  return {_marketTrader->name(), _startAmountBase, _startAmountQuote, profitAndLoss,
           ClosedOrderVector(closedOrdersSpan.begin(), closedOrdersSpan.end())};
 }
 
 void MarketTraderEngine::buy(const MarketOrderBook& marketOrderBook, MonetaryAmount from, PriceStrategy priceStrategy) {
-  const auto ts = marketOrderBook.time();
+  NewOrder newOrder;
+  newOrder.from = from;
+  newOrder.matchedVolume = MonetaryAmount(0, _market.base());
+  newOrder.side = TradeSide::buy;
+  newOrder.priceStrategy = priceStrategy;
 
   switch (priceStrategy) {
-    case PriceStrategy::maker: {
-      const MonetaryAmount price = marketOrderBook.highestBidPrice();
-      const MonetaryAmount remainingVolume(from / price, _market.base());
-      constexpr MonetaryAmount matchedVolume;
-
-      _marketTraderEngineState.placeBuyOrder(_exchangeConfig, ts, remainingVolume, price, matchedVolume, from,
-                                             schema::ExchangeTradeFeesConfig::FeeType::Maker);
+    case PriceStrategy::maker:
+      newOrder.price = marketOrderBook.highestBidPrice();
+      newOrder.volume = MonetaryAmount(from / newOrder.price, _market.base());
       break;
-    }
-    case PriceStrategy::nibble: {
-      const MonetaryAmount price = marketOrderBook.lowestAskPrice();
-      const MonetaryAmount volume(from / price, _market.base());
-      const MonetaryAmount matchedVolume = std::min(marketOrderBook.amountAtAskPrice(), volume);
-      const MonetaryAmount remainingVolume = volume - matchedVolume;
-
-      _marketTraderEngineState.placeBuyOrder(_exchangeConfig, ts, remainingVolume, price, matchedVolume, from,
-                                             schema::ExchangeTradeFeesConfig::FeeType::Taker);
+    case PriceStrategy::nibble:
+      newOrder.price = marketOrderBook.lowestAskPrice();
+      newOrder.volume = MonetaryAmount(from / newOrder.price, _market.base());
+      newOrder.matchedVolume = std::min(marketOrderBook.amountAtAskPrice(), newOrder.volume);
       break;
-    }
     case PriceStrategy::taker: {
       // For a buy, 'from' is a quote amount: avgPriceAndMatchedAmountTaker then returns the matched quote
       // amount (what we actually spend) along with the average price. The base volume effectively bought is
       // therefore matchedQuoteAmount / avgPrice. We must add base (not quote) to the available base amount,
       // and only debit the quote actually spent (this also handles partial fills on a shallow order book).
       const auto [matchedQuoteAmount, avgPrice] = marketOrderBook.avgPriceAndMatchedAmountTaker(from);
-      if (matchedQuoteAmount != 0) {
-        constexpr MonetaryAmount remainingVolume;
-        const MonetaryAmount matchedVolume(matchedQuoteAmount / avgPrice, _market.base());
-
-        _marketTraderEngineState.placeBuyOrder(_exchangeConfig, ts, remainingVolume, avgPrice, matchedVolume,
-                                               matchedQuoteAmount, schema::ExchangeTradeFeesConfig::FeeType::Taker);
+      if (matchedQuoteAmount == 0) {
+        return;
       }
+      newOrder.from = matchedQuoteAmount;
+      newOrder.price = avgPrice;
+      newOrder.volume = MonetaryAmount(matchedQuoteAmount / avgPrice, _market.base());
+      newOrder.matchedVolume = newOrder.volume;
       break;
     }
     default:
       throw exception("Unsupported price strategy {}", static_cast<int>(priceStrategy));
   }
+
+  placeOrder(newOrder, marketOrderBook.time());
 }
 
 void MarketTraderEngine::sell(const MarketOrderBook& marketOrderBook, MonetaryAmount volume,
                               PriceStrategy priceStrategy) {
+  NewOrder newOrder;
+  newOrder.from = volume;
+  newOrder.volume = volume;
+  newOrder.matchedVolume = MonetaryAmount(0, _market.base());
+  newOrder.side = TradeSide::sell;
+  newOrder.priceStrategy = priceStrategy;
+
   switch (priceStrategy) {
-    case PriceStrategy::maker: {
-      const MonetaryAmount price = marketOrderBook.lowestAskPrice();
-      constexpr MonetaryAmount matchedVolume;
-
-      _marketTraderEngineState.placeSellOrder(_exchangeConfig, marketOrderBook.time(), volume, price, matchedVolume,
-                                              schema::ExchangeTradeFeesConfig::FeeType::Maker);
+    case PriceStrategy::maker:
+      newOrder.price = marketOrderBook.lowestAskPrice();
       break;
-    }
-    case PriceStrategy::nibble: {
-      const MonetaryAmount price = marketOrderBook.highestBidPrice();
-      const MonetaryAmount matchedVolume = std::min(marketOrderBook.amountAtBidPrice(), volume);
-
-      _marketTraderEngineState.placeSellOrder(_exchangeConfig, marketOrderBook.time(), volume - matchedVolume, price,
-                                              matchedVolume, schema::ExchangeTradeFeesConfig::FeeType::Taker);
+    case PriceStrategy::nibble:
+      newOrder.price = marketOrderBook.highestBidPrice();
+      newOrder.matchedVolume = std::min(marketOrderBook.amountAtBidPrice(), volume);
       break;
-    }
     case PriceStrategy::taker: {
       const auto [totalMatchedAmount, avgPrice] = marketOrderBook.avgPriceAndMatchedAmountTaker(volume);
-
-      if (totalMatchedAmount != 0) {
-        constexpr MonetaryAmount remainingVolume;
-
-        _marketTraderEngineState.placeSellOrder(_exchangeConfig, marketOrderBook.time(), remainingVolume, avgPrice,
-                                                totalMatchedAmount, schema::ExchangeTradeFeesConfig::FeeType::Taker);
+      if (totalMatchedAmount == 0) {
+        return;
       }
+      newOrder.from = totalMatchedAmount;
+      newOrder.volume = totalMatchedAmount;
+      newOrder.price = avgPrice;
+      newOrder.matchedVolume = totalMatchedAmount;
       break;
     }
     default:
       throw exception("Unsupported price strategy {}", static_cast<int>(priceStrategy));
+  }
+
+  placeOrder(newOrder, marketOrderBook.time());
+}
+
+void MarketTraderEngine::placeOrder(const NewOrder& newOrder, TimePoint placedTime) {
+  if (_orderExecutor) {
+    const OpenedOrder order(_marketTraderEngineState.nextOrderId(), MonetaryAmount(0, _market.base()), newOrder.volume,
+                            newOrder.price, placedTime, newOrder.side);
+
+    logOrder("places", _marketTraderEngineState.lastOrderId(), newOrder.side, newOrder.volume, newOrder.price);
+
+    const api::OrderInfo orderInfo =
+        _orderExecutor->placeOrder(order.id(), newOrder.side, newOrder.from, newOrder.price, newOrder.priceStrategy);
+    updateExecutedOrder(order, orderInfo, placedTime);
+    return;
+  }
+
+  const auto feeType = newOrder.priceStrategy == PriceStrategy::maker ? schema::ExchangeTradeFeesConfig::FeeType::Maker
+                                                                      : schema::ExchangeTradeFeesConfig::FeeType::Taker;
+  const MonetaryAmount remainingVolume = newOrder.volume - newOrder.matchedVolume;
+
+  if (newOrder.side == TradeSide::buy) {
+    _marketTraderEngineState.placeBuyOrder(_exchangeConfig, placedTime, remainingVolume, newOrder.price,
+                                           newOrder.matchedVolume, newOrder.from, feeType);
+  } else {
+    _marketTraderEngineState.placeSellOrder(_exchangeConfig, placedTime, remainingVolume, newOrder.price,
+                                            newOrder.matchedVolume, feeType);
+  }
+
+  const int32_t orderId = _marketTraderEngineState.lastOrderId();
+  logOrder("places", orderId, newOrder.side, newOrder.volume, newOrder.price);
+  if (newOrder.matchedVolume != 0) {
+    logOrder("matches", orderId, newOrder.side, newOrder.matchedVolume, newOrder.price);
   }
 }
 
 void MarketTraderEngine::updatePrice(const MarketOrderBook& marketOrderBook, TraderCommand traderCommand) {
   const auto orderIdIt = _marketTraderEngineState.findOpenedOrder(traderCommand.orderId());
-  MonetaryAmount remainingAmount = orderIdIt->remainingVolume();
-  TradeSide tradeSide = orderIdIt->side();
-  MonetaryAmount price = orderIdIt->price();
+  const TradeSide tradeSide = orderIdIt->side();
+  const MonetaryAmount price = orderIdIt->price();
 
-  _marketTraderEngineState.cancelOpenedOrder(traderCommand.orderId());
+  const MonetaryAmount remainingVolume = cancelOrder(traderCommand.orderId());
+  if (remainingVolume == 0) {
+    return;
+  }
 
   switch (tradeSide) {
     case TradeSide::buy:
-      buy(marketOrderBook, remainingAmount.toNeutral() * price, traderCommand.priceStrategy());
+      buy(marketOrderBook,
+          std::min(remainingVolume.toNeutral() * price, _marketTraderEngineState.availableQuoteAmount()),
+          traderCommand.priceStrategy());
       break;
     case TradeSide::sell:
-      sell(marketOrderBook, remainingAmount, traderCommand.priceStrategy());
+      sell(marketOrderBook, remainingVolume, traderCommand.priceStrategy());
       break;
     default:
       throw exception("Unsupported trade side");
@@ -340,13 +523,59 @@ void MarketTraderEngine::updatePrice(const MarketOrderBook& marketOrderBook, Tra
 
 void MarketTraderEngine::cancelCommand(int32_t orderId) {
   if (orderId == TraderCommand::kAllOrdersId) {
-    _marketTraderEngineState.cancelAllOpenedOrders();
+    cancelAllOrders();
+  } else {
+    cancelOrder(orderId);
+  }
+}
+
+MonetaryAmount MarketTraderEngine::cancelOrder(int32_t orderId) {
+  // Copy the order as it will be removed from the opened ones
+  const OpenedOrder order = *_marketTraderEngineState.findOpenedOrder(orderId);
+  MonetaryAmount remainingVolume = order.remainingVolume();
+
+  if (_orderExecutor) {
+    const api::OrderInfo orderInfo = _orderExecutor->cancelOrder(order.id());
+    updateExecutedOrder(order, orderInfo, Clock::now());
+
+    const MonetaryAmount zeroVolume(0, _market.base());
+    if (!orderInfo.isClosed) {
+      return zeroVolume;
+    }
+    remainingVolume =
+        std::max(order.originalVolume() - MatchedVolume(order.side(), orderInfo.tradedAmounts), zeroVolume);
   } else {
     _marketTraderEngineState.cancelOpenedOrder(orderId);
+  }
+
+  logOrder("cancels", orderId, order.side(), remainingVolume, order.price());
+
+  return remainingVolume;
+}
+
+void MarketTraderEngine::cancelAllOrders() {
+  const auto openedOrders = _marketTraderEngineState.openedOrders();
+  if (!_orderExecutor) {
+    for (const OpenedOrder& openedOrder : openedOrders) {
+      logOrder("cancels", StringToIntegral<int32_t>(openedOrder.id()), openedOrder.side(),
+               openedOrder.remainingVolume(), openedOrder.price());
+    }
+    _marketTraderEngineState.cancelAllOpenedOrders();
+    return;
+  }
+
+  // Copy the orders as they will be removed from the opened ones
+  for (const OpenedOrder& openedOrder : OpenedOrderVector(openedOrders.begin(), openedOrders.end())) {
+    cancelOrder(StringToIntegral<int32_t>(openedOrder.id()));
   }
 }
 
 void MarketTraderEngine::checkOpenedOrdersMatching(const MarketOrderBook& marketOrderBook) {
+  if (_orderExecutor) {
+    queryExecutedOrders(marketOrderBook.time());
+    return;
+  }
+
   _newlyClosedOrders.clear();
   for (const OpenedOrder& openedOrder : _marketTraderEngineState.openedOrders()) {
     const auto [newMatchedVolume, avgPrice] = marketOrderBook.avgPriceAndMatchedVolume(
@@ -354,6 +583,8 @@ void MarketTraderEngine::checkOpenedOrdersMatching(const MarketOrderBook& market
     if (newMatchedVolume == 0) {
       continue;
     }
+
+    logOrder("matches", StringToIntegral<int32_t>(openedOrder.id()), openedOrder.side(), newMatchedVolume, avgPrice);
 
     _marketTraderEngineState.countMatchedPart(_exchangeConfig, openedOrder, avgPrice, newMatchedVolume,
                                               marketOrderBook.time());
@@ -366,6 +597,36 @@ void MarketTraderEngine::checkOpenedOrdersMatching(const MarketOrderBook& market
   }
 
   _marketTraderEngineState.eraseClosedOpenedOrders(_newlyClosedOrders);
+}
+
+void MarketTraderEngine::queryExecutedOrders(TimePoint queryTime) {
+  // Copy the orders as they are updated during the iteration
+  const auto openedOrders = _marketTraderEngineState.openedOrders();
+  for (const OpenedOrder& openedOrder : OpenedOrderVector(openedOrders.begin(), openedOrders.end())) {
+    updateExecutedOrder(openedOrder, _orderExecutor->queryOrder(openedOrder.id()), queryTime);
+  }
+}
+
+void MarketTraderEngine::updateExecutedOrder(const OpenedOrder& order, const api::OrderInfo& orderInfo,
+                                             TimePoint updateTime) {
+  const ClosedOrder* pUpdatedClosedOrder = _marketTraderEngineState.updateExecutedOrder(order, orderInfo, updateTime);
+
+  // The order executor knows the exact amounts, including the fees
+  _marketTraderEngineState._availableBaseAmount = _orderExecutor->availableBaseAmount();
+  _marketTraderEngineState._availableQuoteAmount = _orderExecutor->availableQuoteAmount();
+
+  if (pUpdatedClosedOrder != nullptr) {
+    logOrder("matches", StringToIntegral<int32_t>(order.id()), order.side(), pUpdatedClosedOrder->matchedVolume(),
+             pUpdatedClosedOrder->price());
+  }
+}
+
+void MarketTraderEngine::logOrder(std::string_view action, int32_t orderId, TradeSide tradeSide, MonetaryAmount volume,
+                                  MonetaryAmount price) const {
+  // There may be a lot of orders in replay mode
+  log::log(_isLive ? log::level::info : log::level::debug, "[{}] on {} ({}) {} {}{} order {}: {} @ {}",
+           _marketTrader->name(), _market, _isLive ? EnumToString(_exchangeNameEnum) : "replay", action,
+           _orderExecutor ? "" : "simulated ", EnumToString(tradeSide), orderId, volume, price);
 }
 
 std::span<const MarketOrderBook> MarketTraderEngine::advanceHistory(MarketOrderBookVector::size_type orderBookPos) {

@@ -169,6 +169,23 @@ TEST_F(ExchangePrivateTest, TakerTradeQuoteToBase) {
   EXPECT_EQ(exchangePrivate.trade(from, market.base(), tradeOptions), TradedAmounts(from, tradedTo));
 }
 
+// The trade should end instead of losing the results of the other ones
+TEST_F(ExchangePrivateTest, TradeIsInterruptedIfOrderStatusIsUnknown) {
+  tradeBaseExpectCalls();
+
+  const MonetaryAmount from(10, market.base());
+  const TradedAmounts zeroTradedAmounts(market.base(), market.quote());
+
+  EXPECT_CALL(exchangePublic, queryOrderBook(market, testing::_)).WillOnce(testing::Return(marketOrderBook1));
+  EXPECT_CALL(exchangePrivate, placeOrder(from, from, askPrice1, testing::_))
+      .WillOnce(testing::Return(PlaceOrderInfo(OrderInfo(zeroTradedAmounts, false), OrderId("Order # 0"))));
+  EXPECT_CALL(exchangePrivate, queryOrderInfo(testing::_, testing::_))
+      .WillOnce(testing::Throw(exception("Too many query errors")));
+
+  const TradeOptions tradeOptions{PriceOptions(PriceStrategy::maker)};
+  EXPECT_EQ(exchangePrivate.trade(from, market.quote(), tradeOptions), zeroTradedAmounts);
+}
+
 TEST_F(ExchangePrivateTest, TradeAsyncPolicyTaker) {
   tradeBaseExpectCalls();
 
