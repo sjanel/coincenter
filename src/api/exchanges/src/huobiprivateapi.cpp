@@ -62,6 +62,8 @@ namespace cct::api {
 
 namespace {
 
+using TooManyFailuresPolicy = QueryRetryPolicy::TooManyFailuresPolicy;
+
 string BuildParamStr(HttpRequestType requestType, std::string_view baseUrl, std::string_view method,
                      std::string_view postDataStr) {
   const std::string_view urlBaseWithoutHttps(baseUrl.begin() + std::string_view("https://").size(), baseUrl.end());
@@ -114,7 +116,8 @@ void SetNonceAndSignature(HttpClient& httpClient, const APIKey& apiKey, HttpRequ
 
 template <class T>
 T PrivateQuery(HttpClient& httpClient, const APIKey& apiKey, HttpRequestType requestType, std::string_view endpoint,
-               HttpPostData&& postData = HttpPostData()) {
+               HttpPostData&& postData = HttpPostData(),
+               TooManyFailuresPolicy tooManyFailuresPolicy = TooManyFailuresPolicy::kReturnEmpty) {
   HttpPostData signaturePostData{
       {"AccessKeyId", apiKey.key()}, {"SignatureMethod", "HmacSHA256"}, {"SignatureVersion", 2}};
 
@@ -124,8 +127,10 @@ T PrivateQuery(HttpClient& httpClient, const APIKey& apiKey, HttpRequestType req
 
   HttpRequestOptions::PostDataFormat postDataFormat = ComputePostDataFormat(requestType, postData);
 
-  RequestRetry requestRetry(httpClient, HttpRequestOptions(requestType, std::move(postData), postDataFormat),
-                            QueryRetryPolicy{.initialRetryDelay = seconds{1}, .nbMaxRetries = 3});
+  RequestRetry requestRetry(
+      httpClient, HttpRequestOptions(requestType, std::move(postData), postDataFormat),
+      QueryRetryPolicy{
+          .initialRetryDelay = seconds{1}, .nbMaxRetries = 3, .tooManyFailuresPolicy = tooManyFailuresPolicy});
   return requestRetry.query<T>(
       method,
       [](const T& response) {
@@ -270,8 +275,9 @@ ClosedOrderVector HuobiPrivate::queryClosedOrders(const OrdersConstraints& close
   const std::string_view closedOrdersEndpoint =
       closedOrdersConstraints.isMarketDefined() ? "/v1/order/orders" : "/v1/order/history";
 
-  const auto result = PrivateQuery<schema::huobi::V1Orders>(_httpClient, _apiKey, HttpRequestType::kGet,
-                                                            closedOrdersEndpoint, std::move(params));
+  const auto result =
+      PrivateQuery<schema::huobi::V1Orders>(_httpClient, _apiKey, HttpRequestType::kGet, closedOrdersEndpoint,
+                                            std::move(params), TooManyFailuresPolicy::kThrowException);
 
   MarketSet markets;
 
@@ -327,7 +333,8 @@ OpenedOrderVector HuobiPrivate::queryOpenedOrders(const OrdersConstraints& opene
   }
 
   auto result = PrivateQuery<schema::huobi::V1OrderOpenOrders>(_httpClient, _apiKey, HttpRequestType::kGet,
-                                                               "/v1/order/openOrders", std::move(params));
+                                                               "/v1/order/openOrders", std::move(params),
+                                                               TooManyFailuresPolicy::kThrowException);
   OpenedOrderVector openedOrders;
 
   for (const auto& orderDetails : result.data) {
@@ -640,13 +647,13 @@ PlaceOrderInfo HuobiPrivate::placeOrder(MonetaryAmount from, MonetaryAmount volu
   placePostData.emplace_back("type", type);
 
   auto result = PrivateQuery<schema::huobi::V1OrderOrdersPlace>(_httpClient, _apiKey, HttpRequestType::kPost,
-                                                                "/v1/order/orders/place", std::move(placePostData));
+                                                                "/v1/order/orders/place", std::move(placePostData),
+                                                                TooManyFailuresPolicy::kThrowException);
 
   if (result.data.empty()) {
-    log::error("Unable to retrieve order id");
-  } else {
-    placeOrderInfo.orderId = std::move(result.data);
+    throw exception("Huobi did not return any id for the order");
   }
+  placeOrderInfo.orderId = std::move(result.data);
 
   return placeOrderInfo;
 }
@@ -676,8 +683,8 @@ OrderInfo HuobiPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext& 
   string endpoint(kBaseUrlOrders);
   endpoint.append(orderId);
 
-  const auto result =
-      PrivateQuery<schema::huobi::V1OrderOrdersDetail>(_httpClient, _apiKey, HttpRequestType::kGet, endpoint);
+  const auto result = PrivateQuery<schema::huobi::V1OrderOrdersDetail>(
+      _httpClient, _apiKey, HttpRequestType::kGet, endpoint, HttpPostData(), TooManyFailuresPolicy::kThrowException);
 
   // Warning: I think Huobi's API has a typo with the 'filled' transformed into 'field' (even documentation is
   // ambiguous on this point). Let's handle both just to be sure.

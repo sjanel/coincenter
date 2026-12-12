@@ -261,7 +261,9 @@ void CoincenterCommands::addOption(const CoincenterCmdLineOptions& cmdLineOption
   }
 
   if (!cmdLineOptions.autoTrade.empty()) {
-    _commands.emplace_back(CoincenterCommandType::AutoTrade).setJsonConfigFile(cmdLineOptions.autoTrade);
+    _commands.emplace_back(CoincenterCommandType::AutoTrade)
+        .setJsonConfigFile(cmdLineOptions.autoTrade)
+        .setSimulation(cmdLineOptions.isSimulation);
   }
 
   optionParser.checkEndParsing();  // No more option part should be remaining

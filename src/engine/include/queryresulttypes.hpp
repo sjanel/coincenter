@@ -89,6 +89,9 @@ using MarketTradingResultPerExchange = FixedCapacityVector<ExchangeWith<MarketTr
 using MarketTradingGlobalResultPerExchange =
     FixedCapacityVector<ExchangeWith<MarketTradingGlobalResult>, kNbSupportedExchanges>;
 
+/// Results per algorithm name, for each market
 using ReplayResults = std::map<std::string_view, vector<MarketTradingGlobalResultPerExchange>>;
+
+using AutoTradeResults = ReplayResults;
 
 }  // namespace cct

@@ -52,6 +52,7 @@
 #include "orderid.hpp"
 #include "ordersconstraints.hpp"
 #include "permanentrequestoptions.hpp"
+#include "query-retry-policy.hpp"
 #include "read-json.hpp"
 #include "request-retry.hpp"
 #include "runmodes.hpp"
@@ -73,6 +74,8 @@
 
 namespace cct::api {
 namespace {
+
+using TooManyFailuresPolicy = QueryRetryPolicy::TooManyFailuresPolicy;
 
 // Bithumb API parameter constants
 constexpr std::string_view kOrderCurrencyParamStr = "order_currency";
@@ -241,8 +244,9 @@ bool CheckOrderErrors(std::string_view endpoint, std::string_view msg, T& data) 
 
 template <class T>
 T PrivateQueryProcessWithRetries(HttpClient& httpClient, const APIKey& apiKey, std::string_view endpoint,
-                                 HttpRequestOptions&& opts) {
-  RequestRetry requestRetry(httpClient, std::move(opts));
+                                 HttpRequestOptions&& opts, TooManyFailuresPolicy tooManyFailuresPolicy) {
+  RequestRetry requestRetry(httpClient, std::move(opts),
+                            QueryRetryPolicy{.tooManyFailuresPolicy = tooManyFailuresPolicy});
   return requestRetry.query<T>(
       endpoint,
       [endpoint](T& jsonResponse) {
@@ -279,13 +283,14 @@ T PrivateQueryProcessWithRetries(HttpClient& httpClient, const APIKey& apiKey, s
 
 template <class T, class HttpPostDataT = HttpPostData>
 T PrivateQuery(HttpClient& httpClient, const APIKey& apiKey, std::string_view endpoint,
-               HttpPostDataT&& httpPostData = HttpPostData()) {
+               HttpPostDataT&& httpPostData = HttpPostData(),
+               TooManyFailuresPolicy tooManyFailuresPolicy = TooManyFailuresPolicy::kReturnEmpty) {
   HttpPostData postData(std::forward<HttpPostDataT>(httpPostData));
   postData.emplace_front("endpoint", endpoint);
 
   HttpRequestOptions opts(HttpRequestType::kPost, postData.urlEncodeExceptDelimiters());
 
-  return PrivateQueryProcessWithRetries<T>(httpClient, apiKey, endpoint, std::move(opts));
+  return PrivateQueryProcessWithRetries<T>(httpClient, apiKey, endpoint, std::move(opts), tooManyFailuresPolicy);
 }
 
 File GetBithumbCurrencyInfoMapCache(std::string_view dataDir) {
@@ -459,7 +464,8 @@ OrderVectorType QueryOrders(const OrdersConstraints& ordersConstraints, Exchange
   for (CurrencyCode volumeCur : orderCurrencies) {
     params.set(kOrderCurrencyParamStr, volumeCur.str());
 
-    auto ordersReply = PrivateQuery<schema::bithumb::InfoOrders>(httpClient, apiKey, "/info/orders", params);
+    auto ordersReply = PrivateQuery<schema::bithumb::InfoOrders>(httpClient, apiKey, "/info/orders", params,
+                                                                 TooManyFailuresPolicy::kThrowException);
 
     for (auto& orderDetails : ordersReply.data) {
       TimePoint placedTime = RetrieveTimePointFromTrxJson(orderDetails.order_date);
@@ -629,6 +635,11 @@ auto QueryUserTransactions(BithumbPrivate& exchangePrivate, HttpClient& httpClie
       throw exception("Unexpected deposit or withdraw enum value {}", static_cast<int>(userTransactionEnum));
   }
 
+  // A failed query of the orders should not be mistaken for an absence of orders
+  const auto tooManyFailuresPolicy = userTransactionEnum == UserTransactionEnum::kClosedOrders
+                                         ? TooManyFailuresPolicy::kThrowException
+                                         : TooManyFailuresPolicy::kReturnEmpty;
+
   for (CurrencyCode currencyCode : orderCurrencies) {
     CurrencyCode orderCurrencyCode = currencyCode;
     if (currencyCode == "KRW") {
@@ -648,8 +659,8 @@ auto QueryUserTransactions(BithumbPrivate& exchangePrivate, HttpClient& httpClie
 
     for (int searchGb : searchGbsVector) {
       options.set("searchGb", searchGb);
-      auto userTransactionsReply =
-          PrivateQuery<schema::bithumb::UserTransactions>(httpClient, apiKey, "/info/user_transactions", options);
+      auto userTransactionsReply = PrivateQuery<schema::bithumb::UserTransactions>(
+          httpClient, apiKey, "/info/user_transactions", options, tooManyFailuresPolicy);
 
       for (auto& trx : userTransactionsReply.data) {
         if (!constraints.validateCur(trx.order_currency)) {
@@ -865,10 +876,13 @@ PlaceOrderInfo BithumbPrivate::placeOrder(MonetaryAmount /*from*/, MonetaryAmoun
   static constexpr int kNbMaxRetries = 3;
   bool currencyInfoUpdated = false;
   for (int nbRetries = 0; nbRetries < kNbMaxRetries; ++nbRetries) {
-    auto tradeReply = PrivateQuery<schema::bithumb::Trade>(_httpClient, _apiKey, endpoint, placePostData);
+    auto tradeReply = PrivateQuery<schema::bithumb::Trade>(_httpClient, _apiKey, endpoint, placePostData,
+                                                           TooManyFailuresPolicy::kThrowException);
     if (!tradeReply.order_id.empty()) {
       placeOrderInfo.orderId = std::move(tradeReply.order_id);
-      placeOrderInfo.orderInfo = queryOrderInfo(placeOrderInfo.orderId, tradeInfo.tradeContext);
+      placeOrderInfo.orderInfo = QueryPlacedOrderInfo(tradeInfo.tradeContext, placeOrderInfo.orderId, [&] {
+        return queryOrderInfo(placeOrderInfo.orderId, tradeInfo.tradeContext);
+      });
       break;
     }
 
@@ -912,8 +926,8 @@ PlaceOrderInfo BithumbPrivate::placeOrder(MonetaryAmount /*from*/, MonetaryAmoun
         break;
       }
     } else {
-      log::error("Unexpected answer from {} place order, no data", _exchangePublic.name());
-      break;
+      // Do not return a closed order, it would mean that it has been rejected
+      throw exception("Unexpected answer from {} place order, no data", _exchangePublic.name());
     }
   }
 
@@ -959,7 +973,8 @@ OrderInfo BithumbPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext
   const CurrencyCode toCurrencyCode = tradeContext.toCur();
 
   HttpPostData postData = OrderInfoPostData(mk, tradeContext.side, orderId);
-  auto ordersReply = PrivateQuery<schema::bithumb::InfoOrders>(_httpClient, _apiKey, "/info/orders", postData);
+  auto ordersReply = PrivateQuery<schema::bithumb::InfoOrders>(_httpClient, _apiKey, "/info/orders", postData,
+                                                               TooManyFailuresPolicy::kThrowException);
 
   const bool isClosed = ordersReply.data.empty() || ordersReply.data.front().order_id != orderId;
   OrderInfo orderInfo{TradedAmounts(fromCurrencyCode, toCurrencyCode), isClosed};
@@ -968,8 +983,8 @@ OrderInfo BithumbPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext
   }
 
   postData.erase(kTypeParamStr);
-  auto infoOrderDetailReply =
-      PrivateQuery<schema::bithumb::InfoOrderDetail>(_httpClient, _apiKey, "/info/order_detail", std::move(postData));
+  auto infoOrderDetailReply = PrivateQuery<schema::bithumb::InfoOrderDetail>(
+      _httpClient, _apiKey, "/info/order_detail", std::move(postData), TooManyFailuresPolicy::kThrowException);
 
   for (const auto& contractDetail : infoOrderDetailReply.data.contract) {
     // always in base currency

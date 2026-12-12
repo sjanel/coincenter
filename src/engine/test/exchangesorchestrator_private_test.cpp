@@ -157,6 +157,42 @@ TEST_F(ExchangeOrchestratorTest, GetOpenedOrders) {
   EXPECT_EQ(exchangesOrchestrator.getOpenedOrders(privateExchangeNames, noConstraints), ret);
 }
 
+// Results of the other exchanges should not be lost
+TEST_F(ExchangeOrchestratorTest, FailedOrdersQueryOnOneExchangeOnly) {
+  const OrdersConstraints noConstraints;
+
+  const ExchangeName privateExchangeNames[] = {ExchangeName(exchange2.exchangeNameEnum(), exchange2.keyName()),
+                                               ExchangeName(exchange3.exchangeNameEnum(), exchange3.keyName())};
+
+  const OpenedOrderVector openedOrders{OpenedOrder("Id1", MonetaryAmount("0.1ETH"), MonetaryAmount("0.9ETH"),
+                                                   MonetaryAmount("0.14BTC"), Clock::now(), TradeSide::buy)};
+  const ClosedOrderVector closedOrders{ClosedOrder("Id2", MonetaryAmount("0.1ETH"), MonetaryAmount("0.14BTC"),
+                                                   Clock::now(), Clock::now(), TradeSide::buy)};
+
+  EXPECT_CALL(ExchangePrivate(exchange2), queryOpenedOrders(noConstraints))
+      .WillOnce(testing::Throw(exception("Too many query errors")));
+  EXPECT_CALL(ExchangePrivate(exchange3), queryOpenedOrders(noConstraints)).WillOnce(testing::Return(openedOrders));
+
+  EXPECT_EQ(exchangesOrchestrator.getOpenedOrders(privateExchangeNames, noConstraints),
+            (OpenedOrdersPerExchange{{&exchange2, OpenedOrderSet{}},
+                                     {&exchange3, OpenedOrderSet(openedOrders.begin(), openedOrders.end())}}));
+
+  EXPECT_CALL(ExchangePrivate(exchange2), queryClosedOrders(noConstraints))
+      .WillOnce(testing::Throw(exception("Too many query errors")));
+  EXPECT_CALL(ExchangePrivate(exchange3), queryClosedOrders(noConstraints)).WillOnce(testing::Return(closedOrders));
+
+  EXPECT_EQ(exchangesOrchestrator.getClosedOrders(privateExchangeNames, noConstraints),
+            (ClosedOrdersPerExchange{{&exchange2, ClosedOrderSet{}},
+                                     {&exchange3, ClosedOrderSet(closedOrders.begin(), closedOrders.end())}}));
+
+  EXPECT_CALL(ExchangePrivate(exchange2), cancelOpenedOrders(noConstraints))
+      .WillOnce(testing::Throw(exception("Too many query errors")));
+  EXPECT_CALL(ExchangePrivate(exchange3), cancelOpenedOrders(noConstraints)).WillOnce(testing::Return(2));
+
+  EXPECT_EQ(exchangesOrchestrator.cancelOrders(privateExchangeNames, noConstraints),
+            (NbCancelledOrdersPerExchange{{&exchange2, 0}, {&exchange3, 2}}));
+}
+
 TEST_F(ExchangeOrchestratorTest, WithdrawSameAccountImpossible) {
   MonetaryAmount grossAmount{1000, "XRP"};
   ExchangeName fromExchange(exchange1.exchangeNameEnum(), exchange1.keyName());

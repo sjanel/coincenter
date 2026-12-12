@@ -128,20 +128,88 @@ The history is the same in replay and in live mode (`auto-trade` command). It is
 | `trend-medium`                              | 24 hours         |
 | `trend-slow`                                | 48 hours         |
 
-#### Live mode configuration
+## Live trading
 
-The `auto-trade` command takes the path of a json file as argument, see [this example](data/static/auto-trade-example.json). Markets are listed by exchange, with the following fields among others:
+The `auto-trade` command launches trading algorithms on live market data. It takes the path of a json file as argument, see [this example](data/static/auto-trade-example.json):
 
-| Name               | Example    | Description                                                                                    |
-| ------------------ | ---------- | ---------------------------------------------------------------------------------------------- |
-| `repeatTime`       | `"5s"`     | Minimum time between two queries of this market                                                |
-| `baseStartAmount`  | `"0.5BTC"` | Amount of the base currency of the market available at the start, absolute or as a percentage  |
-| `quoteStartAmount` | `"50%EUR"` | Amount of the quote currency of the market available at the start, absolute or as a percentage |
+```bash
+coincenter auto-trade auto-trade.json
+```
+
+**By default, orders are only simulated**, with the same engine as the replay: nothing is sent to your accounts. Real orders should be explicitly requested, see [below](#real-orders).
+
+### Live configuration
+
+Markets are listed by exchange, with the following fields:
+
+| Name               | Example                                      | Description                                                                                    |
+| ------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `accounts`         | `["user1", "user2"]`                         | Key names of the accounts on this exchange. Optional when simulated without any percentage     |
+| `algorithmName`    | `"mean-reversion"`                           | Name of the trading algorithm                                                                  |
+| `repeatTime`       | `"5s"`                                       | Minimum time between two queries of this market                                                |
+| `baseStartAmount`  | `"0.5BTC"`                                   | Amount of the base currency of the market available at the start, absolute or as a percentage  |
+| `quoteStartAmount` | `"50%EUR"`                                   | Amount of the quote currency of the market available at the start, absolute or as a percentage |
+| `stopCriteria`     | `[{"type": "protectLoss", "value": "-30%"}]` | Conditions that end the trading of this market, see [below](#stop-criteria). None by default   |
+| `tradeMode`        | `"real"`                                     | `"simulation"` (default), or `"real"` to place [real orders](#real-orders) on the accounts     |
 
 Each market has its own query frequency. However, markets of a same exchange are queried one by one, so the effective time between two queries can be larger than `repeatTime` if there are many of them.
 
 A start amount percentage (between 0 and 100, may be a decimal number) is relative to the total available amount of the `accounts` of the market. It is computed only once at the start of the command, which queries the balance of the accounts for this. Each market is computed independently: if several markets share a same account and currency, make sure that the sum of their percentages does not exceed 100 %.
 
-The command stops immediately with an error if a start amount is not in the corresponding currency of the market, or if it's a percentage and there is no key for one of the accounts.
+The command stops immediately with an error if:
+
+- a start amount is not in the corresponding currency of the market, or is a percentage and there is no key for one of the accounts
+- a stop criterion is invalid
+- an exchange is disabled in the configuration, or has no valid key among the configured ones
+
+### Stop criteria
+
+| Type           | Example  | The trading of the market ends when...                                                                        |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `duration`     | `"4h"`   | this time has elapsed since the start of the command                                                          |
+| `protectLoss`  | `"-30%"` | the loss reaches this percentage of the value of the start amounts. Should be a negative integer percentage   |
+| `secureProfit` | `"80%"`  | the profit reaches this percentage of the value of the start amounts. Should be a positive integer percentage |
+
+The profit and loss is checked for each new order book, before calling the algorithm. It is the same as the one displayed in the results: the difference of quote amount, plus the difference of base amount converted at market price. So the evolution of the price of your start base amount alone is not a profit nor a loss, only the trades are taken into account. The value of the start amounts is computed once, with the first order book.
+
+When the trading of a market ends, its opened orders are always cancelled. Then:
+
+- for `protectLoss` and `secureProfit`, the base amount **bought by the algorithm** is sold at market price, in as many orders as needed if the order book is too small. The start base amount is never sold, and it is not bought back if the algorithm sold it. If an order is rejected, another one is placed at the next turn: the engine only gives up, with an error log, after 20 successive orders without any match (the remaining amount may be lower than the minimum one of the exchange for instance).
+- for `duration`, or if the command is interrupted, nothing is sold. However, if `duration` is reached while the bought amount is being sold because of another criterion, the market ends only once this is finished.
+
+If the opened orders of a market cannot be cancelled, the cancel is retried regularly while the other markets continue to be traded.
+
+`protectLoss` is not a guarantee: the price may have already dropped further at the next query of the market, and a market order has fees and may be matched at a worse price than expected.
+
+Other markets are not impacted. The command ends when there are no more markets to trade. Trading is never started again after that: option `--repeat` and the commands that follow `auto-trade` are ignored.
+
+### Real orders
+
+**Experimental, use at your own risk**: algorithms may lose money, and real orders are only covered by tests with mocked exchanges so far. Start with a simulation, then with small amounts.
+
+With `"tradeMode": "real"`, the orders of the algorithm are placed on the `accounts` of the market:
+
+- The start amounts are the maximum amounts that the algorithm can trade (in addition to what it earns). They are reserved in the available balance of the accounts at the start, from the largest one to the smallest one. The command stops immediately with an error if they are not available, also when several markets share the same accounts.
+- An order is split between several accounts if none of them has enough available amount.
+- `maker` and `nibble` orders are limit orders, `taker` orders are market orders.
+- Matched amounts and fees are the ones returned by the exchange, at each turn.
+- If the query that places an order fails, the order may have been placed nevertheless. Its amount is then locked, and the order is searched among the recent orders of the account on this market, with the same side, a similar volume and price, and placed at the same time. Its amount is released if it is still not found after 10 seconds.
+- If the status of an order cannot be retrieved, it is considered as still opened, and queried again at the next turn.
+
+While the command is running, do not place nor cancel orders manually on the same market and account, and do not withdraw the amounts reserved by the algorithm.
+
+Option `--sim` simulates the orders of all markets whatever their `tradeMode`, which is useful to check a configuration:
+
+```bash
+coincenter auto-trade auto-trade.json --sim
+```
+
+### Output and shutdown
+
+Each placed, matched and cancelled order is logged with the `info` level, with its algorithm, market and exchange. Simulated ones are explicitly marked as such.
+
+To stop the command, send `SIGINT` (Ctrl+C) or `SIGTERM` and wait for the end of the program: opened orders are cancelled, with several attempts if needed. Orders that could not be cancelled are logged as errors, check them manually. **A second signal kills the program immediately, and may leave opened orders on the exchange**. The same applies if it crashes or is killed. Only Kraken and Kucoin then cancel these orders automatically, 24 hours after their placement.
+
+The results are then printed, in the same format as for the replay: start amounts, profit / loss, and matched orders of each market. Add `AutoTrade` to `log.activityTracking.commandTypes` to store them in the [activity history](README.md#activity-history) (if all markets are simulated, only when `withSimulatedCommands` is `true`).
 
 TODO: extend this documentation.

@@ -60,6 +60,8 @@ namespace cct::api {
 
 namespace {
 
+using TooManyFailuresPolicy = QueryRetryPolicy::TooManyFailuresPolicy;
+
 auto ComputeBaseStrToSign(HttpRequestType requestType, std::string_view method, string::size_type additionalSize,
                           std::string_view nonceStr, string& strToSign) {
   const auto httpRequestTypeStr = HttpRequestTypeToString(requestType);
@@ -105,12 +107,14 @@ HttpRequestOptions CreateHttpRequestOptions(const APIKey& apiKey, HttpRequestTyp
 
 template <class T>
 T PrivateQuery(HttpClient& httpClient, const APIKey& apiKey, HttpRequestType requestType, std::string_view method,
-               HttpPostData&& postData = HttpPostData()) {
+               HttpPostData&& postData = HttpPostData(),
+               TooManyFailuresPolicy tooManyFailuresPolicy = TooManyFailuresPolicy::kReturnEmpty) {
   auto nonceTimeStr = Nonce_TimeSinceEpochInMs();
   string strToSign;
   RequestRetry requestRetry(
       httpClient, CreateHttpRequestOptions(apiKey, requestType, method, strToSign, nonceTimeStr, std::move(postData)),
-      QueryRetryPolicy{.initialRetryDelay = seconds{1}, .nbMaxRetries = 3});
+      QueryRetryPolicy{
+          .initialRetryDelay = seconds{1}, .nbMaxRetries = 3, .tooManyFailuresPolicy = tooManyFailuresPolicy});
 
   return requestRetry.query<T>(
       method,
@@ -290,7 +294,7 @@ void FillOrders(const OrdersConstraints& ordersConstraints, HttpClient& httpClie
     params.emplace_back("endAt", TimestampToMillisecondsSinceEpoch(ordersConstraints.placedBefore()));
   }
   auto data = PrivateQuery<schema::kucoin::V1Orders>(httpClient, apiKey, HttpRequestType::kGet, "/api/v1/orders",
-                                                     std::move(params))
+                                                     std::move(params), TooManyFailuresPolicy::kThrowException)
                   .data;
 
   for (auto& orderDetails : data.items) {
@@ -301,16 +305,17 @@ void FillOrders(const OrdersConstraints& ordersConstraints, HttpClient& httpClie
       throw exception("Expected a dash in {} for {} orders query", marketStr, exchangePublic.name());
     }
 
-    std::string_view priceCurStr = marketStr.substr(0U, dashPos);
-    if (priceCurStr.size() > CurrencyCode::kMaxLen) {
-      log::warn("Currency code '{}' is too long for {}, do not consider it in the orders", priceCurStr,
+    // Format is 'base-quote'
+    std::string_view volumeCurStr = marketStr.substr(0U, dashPos);
+    if (volumeCurStr.size() > CurrencyCode::kMaxLen) {
+      log::warn("Currency code '{}' is too long for {}, do not consider it in the orders", volumeCurStr,
                 exchangePublic.name());
       continue;
     }
 
-    std::string_view volumeCurStr = marketStr.substr(dashPos + 1U);
-    if (volumeCurStr.size() > CurrencyCode::kMaxLen) {
-      log::warn("Currency code '{}' is too long for {}, do not consider it in the orders", volumeCurStr,
+    std::string_view priceCurStr = marketStr.substr(dashPos + 1U);
+    if (priceCurStr.size() > CurrencyCode::kMaxLen) {
+      log::warn("Currency code '{}' is too long for {}, do not consider it in the orders", priceCurStr,
                 exchangePublic.name());
       continue;
     }
@@ -570,9 +575,13 @@ PlaceOrderInfo KucoinPrivate::placeOrder(MonetaryAmount from, MonetaryAmount vol
   params.emplace_back("timeInForce", "GTT");  // Good until cancelled or time expires
   params.emplace_back("cancelAfter", std::chrono::duration_cast<seconds>(tradeInfo.options.maxTradeTime()).count() + 1);
 
-  auto result = PrivateQuery<schema::kucoin::V1OrdersPlace>(_httpClient, _apiKey, HttpRequestType::kPost,
-                                                            "/api/v1/orders", std::move(params))
-                    .data;
+  auto result =
+      PrivateQuery<schema::kucoin::V1OrdersPlace>(_httpClient, _apiKey, HttpRequestType::kPost, "/api/v1/orders",
+                                                  std::move(params), TooManyFailuresPolicy::kThrowException)
+          .data;
+  if (result.orderId.empty()) {
+    throw exception("Kucoin did not return any id for the order");
+  }
   placeOrderInfo.orderId = std::move(result.orderId);
   return placeOrderInfo;
 }
@@ -592,7 +601,9 @@ OrderInfo KucoinPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext&
   const Market mk = tradeContext.market;
   const auto endpoint = cct::format("/api/v1/orders/{}", orderId);
 
-  auto data = PrivateQuery<schema::kucoin::V1OrderInfo>(_httpClient, _apiKey, HttpRequestType::kGet, endpoint).data;
+  auto data = PrivateQuery<schema::kucoin::V1OrderInfo>(_httpClient, _apiKey, HttpRequestType::kGet, endpoint,
+                                                        HttpPostData(), TooManyFailuresPolicy::kThrowException)
+                  .data;
 
   MonetaryAmount size(data.size, mk.base());
   MonetaryAmount matchedSize(data.dealSize, mk.base());

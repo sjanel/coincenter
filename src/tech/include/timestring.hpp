@@ -48,6 +48,14 @@ inline TimePoint StringToTimeISO8601UTC(std::string_view timeStr) {
   return StringToTimeISO8601UTC(timeStr.data(), timeStr.data() + timeStr.size());
 }
 
+/// Parse a string representation of a given time point in ISO 8601 format, without sub-seconds, with an optional offset
+/// from UTC, and return a time_point. Accepted formats are:
+///   - 'YYYY-MM-DDTHH:MM:SS+HH:MM' (or with a negative offset)
+///   - 'YYYY-MM-DDTHH:MM:SSZ'
+///   - 'YYYY-MM-DDTHH:MM:SS' (considered as UTC)
+/// An exception is thrown if the offset is invalid.
+TimePoint StringToTimeISO8601WithOffset(std::string_view timeStr);
+
 /// Create a Nonce as the number of milliseconds since Epoch time in string format.
 Nonce Nonce_TimeSinceEpochInMs(Duration delay = Duration{});
 

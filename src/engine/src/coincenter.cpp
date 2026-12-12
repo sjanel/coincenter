@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <exception>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -15,7 +16,9 @@
 #include "algorithm-name-iterator.hpp"
 #include "auto-trade-processor.hpp"
 #include "balanceoptions.hpp"
+#include "cct_invalid_argument_exception.hpp"
 #include "cct_log.hpp"
+#include "cct_vector.hpp"
 #include "coincenterinfo.hpp"
 #include "currencycode.hpp"
 #include "depositsconstraints.hpp"
@@ -31,6 +34,8 @@
 #include "market-timestamp-set.hpp"
 #include "market-trader-engine.hpp"
 #include "market-trader-factory.hpp"
+#include "market-trading-global-result.hpp"
+#include "market-trading-result.hpp"
 #include "market.hpp"
 #include "marketorderbook.hpp"
 #include "monetaryamount.hpp"
@@ -43,6 +48,7 @@
 #include "signal-handler.hpp"
 #include "time-window.hpp"
 #include "timedef.hpp"
+#include "trade-range-stats.hpp"
 #include "withdrawsconstraints.hpp"
 
 namespace cct {
@@ -352,11 +358,38 @@ ReplayResults Coincenter::replay(const AbstractMarketTraderFactory& marketTrader
   return replayResults;
 }
 
-void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
+namespace {
+/// Information about the market data given to a market trader engine in live mode.
+struct LiveMarketDataStatus {
+  TimePoint lastOrderBookTime;
+  TimePoint lastTradeTime;
+  TradeRangeStats stats;
+};
+
+/// Market which is not traded anymore, but whose orders could not be cancelled yet.
+struct EndingMarket {
+  TimePoint nextTryTime;
+  Duration retryDelay;
+  Market market;
+  ExchangeNameEnum exchangeNameEnum;
+};
+
+constexpr Duration kMinEndingMarketRetryDelay = seconds(1);
+constexpr Duration kMaxEndingMarketRetryDelay = seconds(60);
+}  // namespace
+
+AutoTradeResults Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
+  for (const ExchangeNameEnum exchangeNameEnum : autoTradeOptions.publicExchanges()) {
+    if (!std::ranges::contains(_exchangePool.exchanges(), exchangeNameEnum, &Exchange::exchangeNameEnum)) {
+      throw invalid_argument("Unable to auto trade on {}, is it enabled, with valid API keys?",
+                             EnumToString(exchangeNameEnum));
+    }
+  }
+
   AutoTradeProcessor autoTradeProcessor(autoTradeOptions);
 
   BalancePerExchange balancePerExchange;
-  if (autoTradeOptions.hasPercentageStartAmounts()) {
+  if (autoTradeOptions.hasPercentageStartAmounts() || autoTradeOptions.hasRealTradeMode()) {
     balancePerExchange = getBalance(autoTradeOptions.exchangeNames(), BalanceOptions{});
   }
 
@@ -383,29 +416,115 @@ void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
         log::error("Unable to construct '{}' trader for {} on {}: {}", marketConfig.algorithmName, market,
                    EnumToString(exchangeNameEnum), e.what());
         engineMap.erase(engineIt);
+        autoTradeProcessor.removeMarket(exchangeNameEnum, market);
       }
     }
   }
 
-  using MarketTimePointMap = std::unordered_map<Market, TimePoint>;
-  std::array<MarketTimePointMap, kNbSupportedExchanges> lastOrderBookTimePerExchange;
-  std::array<MarketTimePointMap, kNbSupportedExchanges> lastTradeTimePerExchange;
+  std::array<std::unordered_map<Market, LiveMarketDataStatus>, kNbSupportedExchanges> statusPerExchange;
+
+  AutoTradeResults results;
+
+  // Adds the result of a market whose opened orders have been cancelled
+  const auto finalizeMarket = [this, &statusPerExchange, &results](ExchangeNameEnum exchangeNameEnum,
+                                                                   MarketTraderEngine& marketTraderEngine) {
+    const Market market = marketTraderEngine.market();
+    try {
+      MarketTradingResult result = marketTraderEngine.finalizeAndComputeResult();
+
+      log::info("Auto trade {} on {} ends with a profit and loss of {}", market, EnumToString(exchangeNameEnum),
+                result.quoteAmountDelta());
+
+      const auto exchangeIt =
+          std::ranges::find(_exchangePool.exchanges(), exchangeNameEnum, &Exchange::exchangeNameEnum);
+      const std::string_view algorithmName = result.algorithmName();
+      const TradeRangeStats& stats = statusPerExchange[static_cast<std::size_t>(exchangeNameEnum)][market].stats;
+
+      MarketTradingGlobalResultPerExchange resultPerExchange;
+      resultPerExchange.emplace_back(&*exchangeIt, MarketTradingGlobalResult{std::move(result), stats});
+      results[algorithmName].push_back(std::move(resultPerExchange));
+    } catch (const std::exception& e) {
+      log::error("Unable to finalize auto trade of {} on {}, please check its orders: {}", market,
+                 EnumToString(exchangeNameEnum), e.what());
+    }
+  };
+
+  // Returns false if the opened orders of the market cannot be cancelled
+  const auto tryEndMarket = [&](ExchangeNameEnum exchangeNameEnum, Market market) {
+    auto& engineMap = marketTraderEnginesPerExchange[static_cast<std::size_t>(exchangeNameEnum)];
+    const auto engineIt = engineMap.find(market);
+
+    try {
+      if (!engineIt->second.tryCancelAllOrders()) {
+        return false;
+      }
+    } catch (const std::exception& e) {
+      log::error("Unable to cancel the orders of {} on {}: {}", market, EnumToString(exchangeNameEnum), e.what());
+      return false;
+    }
+
+    finalizeMarket(exchangeNameEnum, engineIt->second);
+    engineMap.erase(engineIt);
+    return true;
+  };
+
+  vector<EndingMarket> endingMarkets;
+
+  const auto stopMarket = [&](ExchangeNameEnum exchangeNameEnum, Market market) {
+    autoTradeProcessor.removeMarket(exchangeNameEnum, market);
+    if (!tryEndMarket(exchangeNameEnum, market)) {
+      // Do not insist now, other markets should not be delayed as they may need to protect their loss
+      log::error("Some orders of {} on {} are still opened, will retry to cancel them", market,
+                 EnumToString(exchangeNameEnum));
+      endingMarkets.push_back(EndingMarket{Clock::now() + kMinEndingMarketRetryDelay, kMinEndingMarketRetryDelay,
+                                           market, exchangeNameEnum});
+    }
+  };
+
+  const auto retryEndingMarkets = [&] {
+    for (auto it = endingMarkets.begin(); it != endingMarkets.end();) {
+      if (Clock::now() < it->nextTryTime) {
+        ++it;
+      } else if (tryEndMarket(it->exchangeNameEnum, it->market)) {
+        it = endingMarkets.erase(it);
+      } else {
+        it->retryDelay = std::min(2 * it->retryDelay, kMaxEndingMarketRetryDelay);
+        it->nextTryTime = Clock::now() + it->retryDelay;
+        ++it;
+      }
+    }
+  };
 
   while (!IsStopRequested()) {
-    AutoTradeProcessor::SelectedMarketVector selectedMarkets = autoTradeProcessor.computeSelectedMarkets();
+    retryEndingMarkets();
+
+    const AutoTradeProcessor::SelectedMarketVector selectedMarkets = autoTradeProcessor.computeSelectedMarkets();
     if (selectedMarkets.empty()) {
       break;
     }
 
     std::array<Market, kNbSupportedExchanges> selectedMarketsPerPublicExchangePos{};
-    for (const AutoTradeProcessor::SelectedMarket& selectedMarket : selectedMarkets) {
-      if (selectedMarket.privateExchangeNames.empty()) {
-        log::warn("Skipping market {} with no associated private exchange", selectedMarket.market);
-        continue;
+    bool hasMarketToQuery = false;
+    for (const auto& [market, exchangeNameEnum, isExpired] : selectedMarkets) {
+      const std::size_t exchangeIndex = static_cast<std::size_t>(exchangeNameEnum);
+      if (isExpired) {
+        const auto& engineMap = marketTraderEnginesPerExchange[exchangeIndex];
+        const auto engineIt = engineMap.find(market);
+        if (engineIt == engineMap.end() || !engineIt->second.isClosingPosition()) {
+          log::warn("Auto trade {} on {} stops because its maximum duration is reached", market,
+                    EnumToString(exchangeNameEnum));
+          stopMarket(exchangeNameEnum, market);
+          continue;
+        }
+        log::warn("Maximum duration of auto trade {} on {} is reached, but its position should be closed first", market,
+                  EnumToString(exchangeNameEnum));
+        autoTradeProcessor.ignoreEndTime(exchangeNameEnum, market);
       }
-      for (const ExchangeName& privateExchangeName : selectedMarket.privateExchangeNames) {
-        selectedMarketsPerPublicExchangePos[privateExchangeName.publicExchangePos()] = selectedMarket.market;
-      }
+      selectedMarketsPerPublicExchangePos[exchangeIndex] = market;
+      hasMarketToQuery = true;
+    }
+    if (!hasMarketToQuery) {
+      continue;
     }
 
     MarketDataPerExchange marketDataPerExchange;
@@ -429,47 +548,63 @@ void Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions) {
         continue;
       }
 
+      LiveMarketDataStatus& status = statusPerExchange[exchangeIndex][market];
+
       MarketOrderBook& orderBook = orderBookAndTrades.first;
       if (!orderBook.isValid()) {
         // Last trade time is not updated, so the trades of this turn can still be given to the engine at next one
         log::error("Skip auto trade turn for {} on {} because of its invalid order book", market, exchangePtr->name());
+        ++status.stats.marketOrderBookStats.nbError;
         continue;
       }
 
-      auto& orderBookTimeMap = lastOrderBookTimePerExchange[exchangeIndex];
-      TimePoint& lastOrderBookTs = orderBookTimeMap[market];
-      if (orderBook.time() <= lastOrderBookTs) {
+      if (orderBook.time() <= status.lastOrderBookTime) {
         continue;
       }
-      lastOrderBookTs = orderBook.time();
+      status.lastOrderBookTime = orderBook.time();
 
       PublicTradeVector& publicTrades = orderBookAndTrades.second;
-      auto& tradeTimeMap = lastTradeTimePerExchange[exchangeIndex];
-      const TimePoint lastTradeTs = tradeTimeMap[market];
+      const TimePoint lastTradeTs = status.lastTradeTime;
 
       PublicTradeVector filteredTrades;
       filteredTrades.reserve(publicTrades.size());
-      TimePoint newestTradeTs = lastTradeTs;
       for (PublicTrade& trade : publicTrades) {
         if (trade.time() > lastTradeTs) {
-          newestTradeTs = std::max(newestTradeTs, trade.time());
+          status.lastTradeTime = std::max(status.lastTradeTime, trade.time());
           filteredTrades.push_back(std::move(trade));
         }
-      }
-      if (!filteredTrades.empty()) {
-        tradeTimeMap[market] = newestTradeTs;
       }
 
       MarketOrderBookVector marketOrderBooks;
       marketOrderBooks.emplace_back(std::move(orderBook));
 
       try {
-        engineIt->second.tradeRange(std::move(marketOrderBooks), std::move(filteredTrades));
+        status.stats += engineIt->second.tradeRange(std::move(marketOrderBooks), std::move(filteredTrades));
       } catch (const std::exception& e) {
         log::error("Auto trade execution failed on {} {}: {}", exchangePtr->name(), market, e.what());
       }
+
+      if (engineIt->second.isStopped()) {
+        stopMarket(exchangePtr->exchangeNameEnum(), market);
+      }
     }
   }
+
+  vector<MarketTraderEngine*> remainingEngines;
+  for (auto& engineMap : marketTraderEnginesPerExchange) {
+    for (MarketTraderEngine& marketTraderEngine : engineMap | std::views::values) {
+      remainingEngines.push_back(&marketTraderEngine);
+    }
+  }
+  CancelAllOrders(remainingEngines);
+
+  for (std::size_t exchangeIndex = 0; exchangeIndex < marketTraderEnginesPerExchange.size(); ++exchangeIndex) {
+    for (MarketTraderEngine& marketTraderEngine : marketTraderEnginesPerExchange[exchangeIndex] | std::views::values) {
+      finalizeMarket(static_cast<ExchangeNameEnum>(exchangeIndex), marketTraderEngine);
+    }
+  }
+
+  return results;
 }
 
 MarketTradingGlobalResultPerExchange Coincenter::replayAlgorithm(

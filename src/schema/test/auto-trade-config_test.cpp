@@ -13,6 +13,7 @@
 #include "market.hpp"
 #include "monetaryamount.hpp"
 #include "read-json.hpp"
+#include "tradedefinitions.hpp"
 
 namespace cct::schema {
 
@@ -95,6 +96,39 @@ TEST(AutoTradeConfigTest, InvalidStartAmountFromJsonThrows) {
 
   EXPECT_THROW(ReadExactJsonOrThrow(R"({"kraken":{"BTC-EUR":{"quoteStartAmount":"150%EUR"}}})", autoTradeConfig),
                exception);
+}
+
+TEST(AutoTradeConfigTest, StopCriteriaValueType) {
+  EXPECT_FALSE(AutoTradeStopCriteriaValue("80%").isDuration());
+  EXPECT_TRUE(AutoTradeStopCriteriaValue("4h").isDuration());
+}
+
+TEST(AutoTradeConfigTest, InvalidStopCriterionFromJsonThrows) {
+  for (const std::string_view json :
+       {R"({"kraken":{"BTC-EUR":{"stopCriteria":[{"type":"protectLoss","value":"abc"}]}}})",
+        R"({"kraken":{"BTC-EUR":{"stopCriteria":[{"type":"unknown","value":"4h"}]}}})"}) {
+    AutoTradeConfig autoTradeConfig;
+
+    EXPECT_THROW(ReadExactJsonOrThrow(json, autoTradeConfig), exception) << json;
+  }
+}
+
+TEST(AutoTradeConfigTest, TradeMode) {
+  static constexpr std::string_view kJson =
+      R"({"kraken":{"BTC-EUR":{},"ETH-EUR":{"tradeMode":"simulation"},"XRP-EUR":{"tradeMode":"real"}}})";
+
+  AutoTradeConfig autoTradeConfig;
+  ReadExactJsonOrThrow(kJson, autoTradeConfig);
+
+  ASSERT_EQ(autoTradeConfig.size(), 1U);
+  const AutoTradeExchangeConfig& exchangeConfig = autoTradeConfig.front().second;
+
+  // Real orders should never be placed unless it is explicitly requested
+  EXPECT_EQ(exchangeConfig.at(Market("BTC", "EUR")).tradeMode, TradeMode::simulation);
+  EXPECT_EQ(exchangeConfig.at(Market("ETH", "EUR")).tradeMode, TradeMode::simulation);
+  EXPECT_EQ(exchangeConfig.at(Market("XRP", "EUR")).tradeMode, TradeMode::real);
+
+  EXPECT_THROW(ReadExactJsonOrThrow(R"({"kraken":{"BTC-EUR":{"tradeMode":"Real"}}})", autoTradeConfig), exception);
 }
 
 }  // namespace cct::schema

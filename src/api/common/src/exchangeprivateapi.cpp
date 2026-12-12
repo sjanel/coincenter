@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -132,8 +133,20 @@ TradedAmounts ExchangePrivate::trade(MonetaryAmount from, CurrencyCode toCurrenc
 }
 
 TradedAmounts ExchangePrivate::marketTrade(MonetaryAmount from, const TradeOptions& tradeOptions, Market mk) {
+  TradedAmounts totalTradedAmounts(from.currencyCode(), mk.opposite(from.currencyCode()));
+  try {
+    marketTradeProcess(from, tradeOptions, mk, totalTradedAmounts);
+  } catch (const std::exception& e) {
+    // Amounts already traded should not be lost, and neither should the trades in progress on the other exchanges
+    log::error("Trade of {} on {} for {:e} is interrupted, please check its orders manually: {}", from, mk,
+               exchangeName(), e.what());
+  }
+  return totalTradedAmounts;
+}
+
+void ExchangePrivate::marketTradeProcess(MonetaryAmount from, const TradeOptions& tradeOptions, Market mk,
+                                         TradedAmounts& totalTradedAmounts) {
   const CurrencyCode fromCurrency = from.currencyCode();
-  const CurrencyCode toCurrency = mk.opposite(fromCurrency);
 
   const TimePoint timerStart = Clock::now();
   const UserRefInt userRef = static_cast<UserRefInt>(TimestampToSecondsSinceEpoch(timerStart) %
@@ -153,8 +166,6 @@ TradedAmounts ExchangePrivate::marketTrade(MonetaryAmount from, const TradeOptio
 
   OrderId orderId;
 
-  TradedAmounts totalTradedAmounts(fromCurrency, toCurrency);
-
   NextAction nextAction = NextAction::kPlaceInitialOrder;
 
   while (true) {
@@ -171,7 +182,7 @@ TradedAmounts ExchangePrivate::marketTrade(MonetaryAmount from, const TradeOptio
         if (!optAvgPrice) {
           log::error("Impossible to compute {} average price on {}", exchangeName(), mk);
           // It's fine to return from there as we don't have a pending order still opened
-          return totalTradedAmounts;
+          return;
         }
         price = *optAvgPrice;
         [[fallthrough]];
@@ -193,7 +204,7 @@ TradedAmounts ExchangePrivate::marketTrade(MonetaryAmount from, const TradeOptio
                       placeOrderInfo.tradedAmounts());
           }
 
-          return totalTradedAmounts;
+          return;
         }
 
         lastPrice = price;
@@ -252,8 +263,6 @@ TradedAmounts ExchangePrivate::marketTrade(MonetaryAmount from, const TradeOptio
       }
     }
   }
-
-  return totalTradedAmounts;
 }
 
 namespace {

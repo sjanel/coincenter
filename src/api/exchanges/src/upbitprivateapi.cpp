@@ -65,6 +65,8 @@ namespace cct::api {
 
 namespace {
 
+using TooManyFailuresPolicy = QueryRetryPolicy::TooManyFailuresPolicy;
+
 enum class IfError : int8_t { kThrow, kNoThrow };
 
 string ComputeAuthToken(const APIKey& apiKey, const HttpPostData& postData) {
@@ -103,21 +105,33 @@ string ComputeAuthToken(const APIKey& apiKey, const HttpPostData& postData) {
 }
 
 template <class T, class HttpPostDataT = HttpPostData>
-std::pair<T, schema::upbit::Error> PrivateQuery(HttpClient& httpClient, const APIKey& apiKey,
-                                                HttpRequestType requestType, std::string_view endpoint,
-                                                HttpPostDataT&& httpPostData = HttpPostData(),
-                                                int16_t nbMaxRetries = 3) {
+std::pair<T, schema::upbit::Error> PrivateQuery(
+    HttpClient& httpClient, const APIKey& apiKey, HttpRequestType requestType, std::string_view endpoint,
+    HttpPostDataT&& httpPostData = HttpPostData(), int16_t nbMaxRetries = 3,
+    TooManyFailuresPolicy tooManyFailuresPolicy = TooManyFailuresPolicy::kReturnEmpty) {
   HttpRequestOptions opts(requestType, std::forward<HttpPostDataT>(httpPostData));
 
   opts.mutableHttpHeaders().emplace_back("Authorization", ComputeAuthToken(apiKey, opts.postData()));
 
-  RequestRetry requestRetry(
-      httpClient, std::move(opts),
-      QueryRetryPolicy{.initialRetryDelay = seconds{1}, .exponentialBackoff = 1.5, .nbMaxRetries = nbMaxRetries});
+  RequestRetry requestRetry(httpClient, std::move(opts),
+                            QueryRetryPolicy{.initialRetryDelay = seconds{1},
+                                             .exponentialBackoff = 1.5,
+                                             .nbMaxRetries = nbMaxRetries,
+                                             .tooManyFailuresPolicy = tooManyFailuresPolicy});
 
   return schema::upbit::GetOrValueInitialized<T>(requestRetry, endpoint, [&apiKey](HttpRequestOptions& requestOptions) {
     requestOptions.mutableHttpHeaders().set_back("Authorization", ComputeAuthToken(apiKey, requestOptions.postData()));
   });
+}
+
+/// Query related to orders: a failure should not be mistaken for an absence of orders, nor for a closed order.
+template <class T>
+T OrderQuery(HttpClient& httpClient, const APIKey& apiKey, HttpRequestType requestType, std::string_view endpoint,
+             const HttpPostData& httpPostData) {
+  static constexpr int16_t kNbMaxRetries = 3;
+  return PrivateQuery<T>(httpClient, apiKey, requestType, endpoint, httpPostData, kNbMaxRetries,
+                         TooManyFailuresPolicy::kThrowException)
+      .first;
 }
 }  // namespace
 
@@ -307,8 +321,7 @@ void FillOrders(const OrdersConstraints& ordersConstraints, HttpClient& httpClie
 
     std::string_view endpoint = kIsOpenedOrder ? kOpenedOrdersEndpoint : kClosedOrdersEndpoint;
 
-    auto data =
-        PrivateQuery<schema::upbit::V1Orders>(httpClient, apiKey, HttpRequestType::kGet, endpoint, params).first;
+    auto data = OrderQuery<schema::upbit::V1Orders>(httpClient, apiKey, HttpRequestType::kGet, endpoint, params);
 
     nbOrdersRetrieved = static_cast<decltype(nbOrdersRetrieved)>(data.size());
 
@@ -342,7 +355,7 @@ void FillOrders(const OrdersConstraints& ordersConstraints, HttpClient& httpClie
       }
 
       // 'created_at' string is in this format: "2019-01-04T13:48:09+09:00"
-      const auto placedTime = StringToTime(orderDetails.created_at, kTimeYearToSecondTSeparatedFormat);
+      const auto placedTime = StringToTimeISO8601WithOffset(orderDetails.created_at);
       if (!ordersConstraints.validatePlacedTime(placedTime)) {
         continue;
       }
@@ -351,13 +364,8 @@ void FillOrders(const OrdersConstraints& ordersConstraints, HttpClient& httpClie
         continue;
       }
 
-      if (orderDetails.price.isDefault()) {
-        // Some old orders may have no price field set. In this case, just return what we have as the older orders will
-        // probably not be filled as well.
-        break;
-      }
-
       const MonetaryAmount matchedVolume(orderDetails.executed_volume, volumeCur);
+      // Price may not be set for market orders and some old orders, it is then 0
       const MonetaryAmount price(orderDetails.price, priceCur);
       const TradeSide side = orderDetails.side == "bid" ? TradeSide::buy : TradeSide::sell;
 
@@ -570,8 +578,9 @@ bool IsOrderClosed(std::string_view state) {
   if (state == "wait" || state == "watch") {
     return false;
   }
-  log::error("Unknown state {} to be handled for Upbit", state);
-  return true;
+  // Do not consider it as closed, its amount would be available again whereas the order may still be opened
+  log::error("Unknown state '{}' to be handled for Upbit", state);
+  return false;
 }
 
 OrderInfo ParseOrderJson(const auto& orderJson, CurrencyCode fromCurrencyCode, Market mk) {
@@ -665,46 +674,50 @@ PlaceOrderInfo UpbitPrivate::placeOrder(MonetaryAmount from, MonetaryAmount volu
     placePostData.emplace_back("price", price.amountStr());
   }
 
-  auto placeOrderRes = PrivateQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kPost,
-                                                                  "/v1/orders", placePostData)
-                           .first;
+  auto placeOrderRes = OrderQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kPost,
+                                                                "/v1/orders", placePostData);
+  if (placeOrderRes.uuid.empty()) {
+    throw exception("Upbit did not return any id for the order");
+  }
 
   placeOrderInfo.orderInfo = ParseOrderJson(placeOrderRes, fromCurrencyCode, mk);
   placeOrderInfo.orderId = std::move(placeOrderRes.uuid);
 
-  // Upbit takes some time to match the market order - We should wait that it has been matched
-  bool takerOrderNotClosed = isTakerStrategy && !placeOrderInfo.orderInfo.isClosed;
-  while (takerOrderNotClosed) {
-    auto orderRes = PrivateQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kGet, "/v1/order",
-                                                               {{"uuid", placeOrderInfo.orderId}})
-                        .first;
-
-    placeOrderInfo.orderInfo = ParseOrderJson(orderRes, fromCurrencyCode, mk);
-
-    takerOrderNotClosed = !placeOrderInfo.orderInfo.isClosed;
+  if (isTakerStrategy && !placeOrderInfo.isClosed()) {
+    // Upbit takes some time to match the market order - We should wait that it has been matched
+    placeOrderInfo.orderInfo = QueryPlacedOrderInfo(tradeInfo.tradeContext, placeOrderInfo.orderId, [&] {
+      static constexpr int kNbMaxStatusQueries = 30;
+      OrderInfo orderInfo;
+      for (int queryPos = 0; queryPos < kNbMaxStatusQueries && !orderInfo.isClosed; ++queryPos) {
+        orderInfo = queryOrderInfo(placeOrderInfo.orderId, tradeInfo.tradeContext);
+      }
+      return orderInfo;
+    });
   }
   return placeOrderInfo;
 }
 
 OrderInfo UpbitPrivate::cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) {
-  HttpPostData postData{{"uuid", orderId}};
-  auto orderRes =
+  const HttpPostData postData{{"uuid", orderId}};
+  const auto cancelRes =
       PrivateQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kDelete, "/v1/order", postData)
           .first;
-  bool cancelledOrderClosed = IsOrderClosed(orderRes.state);
-  while (!cancelledOrderClosed) {
-    orderRes =
-        PrivateQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kGet, "/v1/order", postData)
-            .first;
-    cancelledOrderClosed = IsOrderClosed(orderRes.state);
+
+  // The cancel is rejected if the order has just been matched, so only its status tells us whether it is closed
+  const bool isCancelAccepted = !cancelRes.uuid.empty();
+  const int nbMaxStatusQueries = isCancelAccepted ? 30 : 1;
+  for (int queryPos = 0; queryPos < nbMaxStatusQueries; ++queryPos) {
+    const OrderInfo orderInfo = queryOrderInfo(orderId, tradeContext);
+    if (orderInfo.isClosed) {
+      return orderInfo;
+    }
   }
-  return ParseOrderJson(orderRes, tradeContext.fromCur(), tradeContext.market);
+  throw exception("Upbit order {} is still opened after its cancel", orderId);
 }
 
 OrderInfo UpbitPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) {
-  auto orderRes = PrivateQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kGet, "/v1/order",
-                                                             {{"uuid", orderId}})
-                      .first;
+  const auto orderRes = OrderQuery<schema::upbit::V1SingleOrder>(_httpClient, _apiKey, HttpRequestType::kGet,
+                                                                 "/v1/order", {{"uuid", orderId}});
   const CurrencyCode fromCurrencyCode(tradeContext.fromCur());
   return ParseOrderJson(orderRes, fromCurrencyCode, tradeContext.market);
 }

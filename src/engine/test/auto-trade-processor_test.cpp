@@ -1,5 +1,6 @@
 #include "auto-trade-processor.hpp"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -15,6 +16,8 @@
 #include "auto-trade-options.hpp"
 #include "balanceportfolio.hpp"
 #include "cct_exception.hpp"
+#include "cct_invalid_argument_exception.hpp"
+#include "cct_string.hpp"
 #include "default-data-dir.hpp"
 #include "exchange-name-enum.hpp"
 #include "exchange-names.hpp"
@@ -23,14 +26,25 @@
 #include "exchangeprivateapi_mock.hpp"
 #include "exchangepublicapi_mock.hpp"
 #include "file.hpp"
+#include "market-order-book-vector.hpp"
 #include "market-trader-engine-state.hpp"
+#include "market-trader-engine.hpp"
+#include "market-trader-factory.hpp"
 #include "market.hpp"
 #include "monetaryamount.hpp"
+#include "orderid.hpp"
+#include "public-trade-vector.hpp"
 #include "queryresulttypes.hpp"
 #include "read-json.hpp"
 #include "timedef.hpp"
+#include "tradedamounts.hpp"
+#include "tradeinfo.hpp"
+#include "volumeandpricenbdecimals.hpp"
 
 namespace cct {
+
+using ::testing::_;
+using ::testing::Return;
 
 namespace {
 
@@ -44,10 +58,10 @@ schema::AutoTradeMarketConfig CreateMarketConfig(Duration repeatTime) {
   return marketConfig;
 }
 
-AutoTradeOptions CreateAutoTradeOptions(std::string_view json) {
+AutoTradeOptions CreateAutoTradeOptions(std::string_view json, bool forceSimulation = false) {
   schema::AutoTradeConfig autoTradeConfig;
   ReadExactJsonOrThrow(json, autoTradeConfig);
-  return AutoTradeOptions(std::move(autoTradeConfig));
+  return AutoTradeOptions(std::move(autoTradeConfig), forceSimulation);
 }
 
 }  // namespace
@@ -108,6 +122,90 @@ TEST(AutoTradeProcessorTest, FastMarketDoesNotStarveSlowOne) {
   }
 
   EXPECT_EQ(nbSlowTurns, 3);
+}
+
+TEST(AutoTradeProcessorTest, MarketExpiresAtTheShortestDuration) {
+  // The repeat time is longer than the duration, which should be respected nevertheless
+  const AutoTradeOptions autoTradeOptions = CreateAutoTradeOptions(
+      R"({"kraken":{"BTC-EUR":{"repeatTime":"1h","stopCriteria":[{"type":"duration","value":"1h"},{"type":"duration","value":"30ms"}]}}})");
+
+  const TimePoint startTime = Clock::now();
+
+  AutoTradeProcessor autoTradeProcessor(autoTradeOptions);
+
+  AutoTradeProcessor::SelectedMarketVector selectedMarkets = autoTradeProcessor.computeSelectedMarkets();
+  ASSERT_EQ(selectedMarkets.size(), 1U);
+  EXPECT_EQ(selectedMarkets.front().market, kFastMarket);
+  EXPECT_EQ(selectedMarkets.front().exchangeNameEnum, ExchangeNameEnum::kraken);
+  EXPECT_FALSE(selectedMarkets.front().isExpired);
+
+  selectedMarkets = autoTradeProcessor.computeSelectedMarkets();
+  ASSERT_EQ(selectedMarkets.size(), 1U);
+  EXPECT_TRUE(selectedMarkets.front().isExpired);
+  EXPECT_GE(Clock::now() - startTime, std::chrono::milliseconds(30));
+}
+
+// It should still respect its repeat time, otherwise other markets of the same exchange would not be queried anymore
+TEST(AutoTradeProcessorTest, EndTimeCanBeIgnored) {
+  const AutoTradeOptions autoTradeOptions = CreateAutoTradeOptions(
+      R"({"kraken":{"BTC-EUR":{"repeatTime":"20ms","stopCriteria":[{"type":"duration","value":"5ms"}]}}})");
+
+  AutoTradeProcessor autoTradeProcessor(autoTradeOptions);
+
+  EXPECT_FALSE(autoTradeProcessor.computeSelectedMarkets().front().isExpired);
+  ASSERT_TRUE(autoTradeProcessor.computeSelectedMarkets().front().isExpired);
+
+  const TimePoint expiredTime = Clock::now();
+  autoTradeProcessor.ignoreEndTime(ExchangeNameEnum::kraken, kFastMarket);
+
+  const AutoTradeProcessor::SelectedMarketVector selectedMarkets = autoTradeProcessor.computeSelectedMarkets();
+  ASSERT_EQ(selectedMarkets.size(), 1U);
+  EXPECT_FALSE(selectedMarkets.front().isExpired);
+  EXPECT_GE(Clock::now() - expiredTime, std::chrono::milliseconds(15));
+}
+
+TEST(AutoTradeProcessorTest, RemovedMarketIsNotSelectedAnymore) {
+  const AutoTradeOptions autoTradeOptions = CreateAutoTradeOptions(
+      R"({"kraken":{"BTC-EUR":{"repeatTime":"1ms"},"ETH-EUR":{"repeatTime":"1ms"}},"kucoin":{"BTC-EUR":{"repeatTime":"1ms"}}})");
+
+  AutoTradeProcessor autoTradeProcessor(autoTradeOptions);
+
+  autoTradeProcessor.removeMarket(ExchangeNameEnum::kraken, kFastMarket);
+
+  for (int turn = 0; turn < 5; ++turn) {
+    for (const AutoTradeProcessor::SelectedMarket& selectedMarket : autoTradeProcessor.computeSelectedMarkets()) {
+      EXPECT_EQ(selectedMarket.market,
+                selectedMarket.exchangeNameEnum == ExchangeNameEnum::kraken ? kSlowMarket : kFastMarket);
+    }
+  }
+
+  autoTradeProcessor.removeMarket(ExchangeNameEnum::kraken, kSlowMarket);
+  autoTradeProcessor.removeMarket(ExchangeNameEnum::kucoin, kFastMarket);
+
+  EXPECT_TRUE(autoTradeProcessor.computeSelectedMarkets().empty());
+}
+
+TEST(AutoTradeOptionsTest, InvalidStopCriteria) {
+  for (const std::string_view stopCriterion :
+       {R"({"type":"duration","value":"30%"})", R"({"type":"protectLoss","value":"30%"})",
+        R"({"type":"protectLoss","value":"0%"})", R"({"type":"protectLoss","value":"4h"})",
+        R"({"type":"secureProfit","value":"-80%"})", R"({"type":"secureProfit","value":"4h"})"}) {
+    string json(R"({"kraken":{"BTC-EUR":{"stopCriteria":[)");
+    json.append(stopCriterion);
+    json.append("]}}}");
+
+    EXPECT_THROW(CreateAutoTradeOptions(json), invalid_argument) << stopCriterion;
+  }
+}
+
+TEST(AutoTradeOptionsTest, TradeMode) {
+  EXPECT_FALSE(CreateAutoTradeOptions(R"({"kraken":{"BTC-EUR":{}}})").hasRealTradeMode());
+
+  static constexpr std::string_view kRealJson =
+      R"({"kraken":{"BTC-EUR":{"tradeMode":"simulation"},"ETH-EUR":{"tradeMode":"real"}}})";
+
+  EXPECT_TRUE(CreateAutoTradeOptions(kRealJson).hasRealTradeMode());
+  EXPECT_FALSE(CreateAutoTradeOptions(kRealJson, true).hasRealTradeMode());
 }
 
 class AutoTradeProcessorStartAmountsTest : public ExchangesBaseTest {
@@ -209,6 +307,69 @@ TEST_F(AutoTradeProcessorStartAmountsTest, StartAmountInOtherCurrencyThrows) {
         R"({"kraken":{"BTC-EUR":{"accounts":["user1"],"baseStartAmount":"1ETH","quoteStartAmount":"50EUR"}}})",
         R"({"kraken":{"BTC-EUR":{"accounts":["user1"],"baseStartAmount":"1BTC"}}})"}) {
     EXPECT_THROW((void)createEngines(CreateAutoTradeOptions(json), balancePerExchange), exception) << json;
+  }
+}
+
+class AutoTradeProcessorRealModeTest : public AutoTradeProcessorStartAmountsTest {
+ protected:
+  // Buys with all the available quote amount at first turn
+  static void RunFirstTurn(MarketTraderEngine& engine) {
+    engine.registerMarketTrader(MarketTraderFactory().construct("buy-and-hold", engine.marketTraderEngineState()));
+
+    MarketOrderBookVector orderBooks;
+    orderBooks.emplace_back(Clock::now(), MonetaryAmount("101EUR"), MonetaryAmount("100BTC"), MonetaryAmount("100EUR"),
+                            MonetaryAmount("100BTC"), VolAndPriNbDecimals{2, 2});
+    engine.tradeRange(std::move(orderBooks), PublicTradeVector{});
+  }
+
+  static MarketTraderEngine& Engine(AutoTradeProcessor::ArrayOfMarketTraderEnginesPerMarketMap& engines) {
+    return engines[static_cast<std::size_t>(ExchangeNameEnum::kraken)].at(kFastMarket);
+  }
+
+  static constexpr std::string_view kJson =
+      R"({"kraken":{"BTC-EUR":{"accounts":["user1","user2"],"baseStartAmount":"0BTC","quoteStartAmount":"50%EUR","tradeMode":"real"}}})";
+
+  BalancePerExchange balancePerExchange{{&krakenUser1, BalancePortfolio{MonetaryAmount("1000EUR")}},
+                                        {&krakenUser2, BalancePortfolio{MonetaryAmount("500EUR")}}};
+};
+
+TEST_F(AutoTradeProcessorRealModeTest, OrdersArePlacedOnTheAccounts) {
+  auto engines = createEngines(CreateAutoTradeOptions(kJson), balancePerExchange);
+
+  // 750 EUR are available on the first account only
+  EXPECT_CALL(ExchangePrivate(krakenUser1), placeOrder(_, _, _, _))
+      .WillOnce(Return(api::PlaceOrderInfo{
+          api::OrderInfo{TradedAmounts(MonetaryAmount("750EUR"), MonetaryAmount("7.4BTC")), true}, OrderId("id1")}));
+  EXPECT_CALL(ExchangePrivate(krakenUser2), placeOrder(_, _, _, _)).Times(0);
+
+  RunFirstTurn(Engine(engines));
+
+  ExpectStartAmounts(engines, ExchangeNameEnum::kraken, kFastMarket, MonetaryAmount("7.4BTC"), MonetaryAmount("0EUR"));
+}
+
+TEST_F(AutoTradeProcessorRealModeTest, NoOrderIsPlacedOnTheAccountsIfSimulationIsForced) {
+  auto engines = createEngines(CreateAutoTradeOptions(kJson, true), balancePerExchange);
+
+  EXPECT_CALL(ExchangePrivate(krakenUser1), placeOrder(_, _, _, _)).Times(0);
+  EXPECT_CALL(ExchangePrivate(krakenUser2), placeOrder(_, _, _, _)).Times(0);
+
+  RunFirstTurn(Engine(engines));
+
+  EXPECT_GT(Engine(engines).marketTraderEngineState().availableBaseAmount(), MonetaryAmount("7BTC"));
+}
+
+TEST_F(AutoTradeProcessorRealModeTest, MissingAmountOrAccountThrows) {
+  for (
+      const std::string_view json :
+      {// No account
+       R"({"kraken":{"BTC-EUR":{"baseStartAmount":"0BTC","quoteStartAmount":"10EUR","tradeMode":"real"}}})",
+       // More than the available amount
+       R"({"kraken":{"BTC-EUR":{"accounts":["user1"],"baseStartAmount":"0BTC","quoteStartAmount":"1001EUR","tradeMode":"real"}}})",
+       // Two markets that share the same amount
+       R"({"kraken":{"BTC-EUR":{"accounts":["user1"],"baseStartAmount":"0BTC","quoteStartAmount":"60%EUR","tradeMode":"real"},"ETH-EUR":{"accounts":["user1"],"baseStartAmount":"0ETH","quoteStartAmount":"60%EUR","tradeMode":"real"}}})",
+       // Account without any key
+       R"({"kraken":{"BTC-EUR":{"accounts":["user3"],"baseStartAmount":"0BTC","quoteStartAmount":"10EUR","tradeMode":"real"}}})"}) {
+    EXPECT_THROW((void)createEngines(CreateAutoTradeOptions(json), balancePerExchange), invalid_argument) << json;
   }
 }
 

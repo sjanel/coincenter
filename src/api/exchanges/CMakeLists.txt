@@ -57,6 +57,11 @@ add_exchange_test(
 )
 
 add_exchange_test(
+  kucoin_private_orders_test
+  test/kucoin_private_orders_test.cpp
+)
+
+add_exchange_test(
   krakenapi_test
   test/krakenapi_test.cpp
 )
@@ -64,6 +69,11 @@ add_exchange_test(
 add_exchange_test(
   upbitapi_test
   test/upbitapi_test.cpp
+)
+
+add_exchange_test(
+  upbit_private_orders_test
+  test/upbit_private_orders_test.cpp
 )
 
 add_exchange_test(

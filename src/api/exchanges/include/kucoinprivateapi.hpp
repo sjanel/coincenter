@@ -52,6 +52,8 @@ class KucoinPrivate : public ExchangePrivate {
   InitiatedWithdrawInfo launchWithdraw(MonetaryAmount grossAmount, Wallet&& destinationWallet) override;
 
  private:
+  friend class KucoinPrivateOrdersTest;
+
   struct DepositWalletFunc {
     Wallet operator()(CurrencyCode currencyCode);
 

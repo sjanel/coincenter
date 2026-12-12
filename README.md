@@ -38,6 +38,7 @@ Main features:
 - Cancel opened orders
 - Withdraw (with check at destination that funds are well received)
 - Dust sweeper
+- Automatic trading with algorithms, simulated by default (experimental)
 
 ## Market data storage & replay
 
@@ -143,6 +144,7 @@ Refer to the dedicated [documentation page](TRADING.md) for more information.
         - [Syntax](#syntax-2)
           - [Standard - full information](#standard---full-information-2)
           - [Sell - with information from previous 'piped' command](#sell---with-information-from-previous-piped-command-1)
+      - [Auto trade](#auto-trade)
     - [Monitoring options](#monitoring-options)
     - [Limitations](#limitations)
     - [Examples of use cases](#examples-of-use-cases)
@@ -1109,6 +1111,18 @@ coincenter trade 80%KRW-ADA,upbit withdraw-apply kraken
 ```
 
 **Important note**: as for [trade](#with-information-from-previous-piped-command), the piped withdraw will be possible only if the previous trade is *complete*.
+
+#### Auto trade
+
+`auto-trade` launches trading algorithms on live market data, with the markets, start amounts and stop criteria defined in a json file. Profits / losses and matched orders are printed at the end.
+
+Orders are only **simulated** by default, real ones should be explicitly requested in the json file for each market.
+
+```bash
+coincenter auto-trade auto-trade.json
+```
+
+Refer to the dedicated [documentation page](TRADING.md#live-trading) for more information.
 
 ### Monitoring options
 

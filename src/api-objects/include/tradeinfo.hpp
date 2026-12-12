@@ -8,6 +8,7 @@
 #include "tradedamounts.hpp"
 #include "tradedefinitions.hpp"
 #include "tradeoptions.hpp"
+#include "tradeside.hpp"
 
 namespace cct::api {
 

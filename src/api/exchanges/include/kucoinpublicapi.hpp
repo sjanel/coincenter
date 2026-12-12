@@ -75,6 +75,7 @@ class KucoinPublic : public ExchangePublic {
  private:
   friend class KucoinPrivate;
   friend class KucoinPublicOrderBookTest;
+  friend class KucoinPublicAutoTradeTest;
 
   struct TradableCurrenciesFunc {
     struct CurrencyInfo {

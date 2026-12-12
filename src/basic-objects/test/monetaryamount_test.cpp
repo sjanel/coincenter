@@ -889,6 +889,20 @@ TEST(MonetaryAmountTest, JsonDeserializationValue) {
   EXPECT_EQ(foo, Foo{MonetaryAmount("15.5 DOGE")});
 }
 
+TEST(MonetaryAmountTest, JsonDeserializationNullValue) {
+  vector<Foo> foos;
+
+  auto ec = json::read<json::opts_ex{{}, /*raw_string*/ true}>(
+      foos, R"([{"amount":null},{"amount": null },{"amount":"15.5 DOGE"}])");
+
+  ASSERT_FALSE(ec);
+
+  ASSERT_EQ(foos.size(), 3U);
+  EXPECT_EQ(foos[0].amount, MonetaryAmount());
+  EXPECT_EQ(foos[1].amount, MonetaryAmount());
+  EXPECT_EQ(foos[2].amount, MonetaryAmount("15.5DOGE"));
+}
+
 TEST(MonetaryAmountTest, JsonSerializationKey) {
   std::map<MonetaryAmount, bool> map{{MonetaryAmount("15DOGE"), true}, {MonetaryAmount("-0.5605 DOGE"), false}};
 

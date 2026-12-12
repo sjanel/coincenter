@@ -2,12 +2,18 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
+#include <span>
 #include <string_view>
 #include <thread>
+#include <utility>
 
+#include "abstract-order-executor.hpp"
+#include "accounts-order-executor.hpp"
 #include "auto-trade-config.hpp"
 #include "auto-trade-options.hpp"
 #include "cct_exception.hpp"
+#include "cct_invalid_argument_exception.hpp"
 #include "cct_log.hpp"
 #include "coincenterinfo.hpp"
 #include "currencycode.hpp"
@@ -17,15 +23,59 @@
 #include "exchange-names.hpp"
 #include "exchange.hpp"
 #include "exchangename.hpp"
+#include "market-trader-engine.hpp"
+#include "market.hpp"
 #include "monetaryamount.hpp"
 #include "queryresulttypes.hpp"
+#include "signal-handler.hpp"
 #include "timedef.hpp"
 #include "timestring.hpp"
+#include "tradedefinitions.hpp"
 
 namespace cct {
 
+namespace {
+/// Returns the time at which the trading should end according to the stop criteria.
+TimePoint ComputeEndTime(TimePoint startTime, std::span<const schema::AutoTradeStopCriterion> stopCriteria) {
+  TimePoint endTime = TimePoint::max();
+  for (const schema::AutoTradeStopCriterion& stopCriterion : stopCriteria) {
+    if (stopCriterion.type == schema::AutoTradeStopCriteriaType::duration) {
+      endTime = std::min(endTime, startTime + stopCriterion.value.duration());
+    }
+  }
+  return endTime;
+}
+
+ProfitAndLossBounds ComputeProfitAndLossBounds(std::span<const schema::AutoTradeStopCriterion> stopCriteria) {
+  ProfitAndLossBounds bounds;
+  for (const schema::AutoTradeStopCriterion& stopCriterion : stopCriteria) {
+    switch (stopCriterion.type) {
+      case schema::AutoTradeStopCriteriaType::protectLoss:
+        bounds.minPercentage = std::max(bounds.minPercentage, stopCriterion.value.maxEvolutionPercentage());
+        break;
+      case schema::AutoTradeStopCriteriaType::secureProfit:
+        bounds.maxPercentage = std::min(bounds.maxPercentage, stopCriterion.value.maxEvolutionPercentage());
+        break;
+      default:
+        break;
+    }
+  }
+  return bounds;
+}
+
+/// Sleep until given time, or until a stop signal is received.
+void SleepUntil(TimePoint wakeUpTime) {
+  static constexpr Duration kMaxSleepDuration = std::chrono::milliseconds(500);
+
+  for (TimePoint now = Clock::now(); now < wakeUpTime && !IsStopRequested(); now = Clock::now()) {
+    std::this_thread::sleep_for(std::min<Duration>(wakeUpTime - now, kMaxSleepDuration));
+  }
+}
+}  // namespace
+
 AutoTradeProcessor::AutoTradeProcessor(const AutoTradeOptions& autoTradeOptions)
     : _exchangeStatusVector(autoTradeOptions.publicExchanges().size()) {
+  const TimePoint startTime = Clock::now();
   int publicExchangePos = 0;
   for (const auto& [exchangeNameEnum, publicExchangeAutoTradeOptions] : autoTradeOptions) {
     ExchangeStatus& selectedExchangesStatus = _exchangeStatusVector[publicExchangePos];
@@ -36,6 +86,7 @@ AutoTradeProcessor::AutoTradeProcessor(const AutoTradeOptions& autoTradeOptions)
 
       marketStatus.market = market;
       marketStatus.pMarketAutoTradeOptions = &marketAutoTradeOptions;
+      marketStatus.endTime = ComputeEndTime(startTime, marketAutoTradeOptions.stopCriteria);
 
       for (std::string_view account : marketAutoTradeOptions.accounts) {
         marketStatus.privateExchangeNames.emplace_back(exchangeNameEnum, account);
@@ -100,14 +151,18 @@ AutoTradeProcessor::SelectedMarketVector AutoTradeProcessor::computeSelectedMark
     }
 
     selectedMarketStatus.lastQueryTime = ts;
-    selectedMarketVector.emplace_back(selectedMarketStatus.privateExchangeNames, selectedMarketStatus.market);
+    selectedMarketVector.emplace_back(selectedMarketStatus.market, exchangeStatus.exchangeNameEnum,
+                                      ts >= selectedMarketStatus.endTime);
   }
 
   if (selectedMarketVector.empty() && earliestQueryTime != TimePoint::max()) {
     log::debug("Sleeping until {}", TimeToString(earliestQueryTime));
-    std::this_thread::sleep_until(earliestQueryTime + std::chrono::milliseconds(1));
+    SleepUntil(earliestQueryTime + std::chrono::milliseconds(1));
+    if (IsStopRequested()) {
+      return selectedMarketVector;
+    }
     selectedMarketVector = computeSelectedMarkets();
-    if (selectedMarketVector.empty()) {
+    if (selectedMarketVector.empty() && !IsStopRequested()) {
       log::error("Waiting sufficient time should return at least one market for the next turn");
     }
   }
@@ -115,9 +170,32 @@ AutoTradeProcessor::SelectedMarketVector AutoTradeProcessor::computeSelectedMark
   return selectedMarketVector;
 }
 
+void AutoTradeProcessor::removeMarket(ExchangeNameEnum exchangeNameEnum, Market market) {
+  for (ExchangeStatus& exchangeStatus : _exchangeStatusVector) {
+    if (exchangeStatus.exchangeNameEnum == exchangeNameEnum) {
+      const auto [first, last] = std::ranges::remove(exchangeStatus.marketStatusVector, market, &MarketStatus::market);
+      exchangeStatus.marketStatusVector.erase(first, last);
+    }
+  }
+}
+
+void AutoTradeProcessor::ignoreEndTime(ExchangeNameEnum exchangeNameEnum, Market market) {
+  for (ExchangeStatus& exchangeStatus : _exchangeStatusVector) {
+    if (exchangeStatus.exchangeNameEnum == exchangeNameEnum) {
+      const auto it = std::ranges::find(exchangeStatus.marketStatusVector, market, &MarketStatus::market);
+      if (it != exchangeStatus.marketStatusVector.end()) {
+        it->endTime = TimePoint::max();
+      }
+    }
+  }
+}
+
 AutoTradeProcessor::ArrayOfMarketTraderEnginesPerMarketMap AutoTradeProcessor::createMarketTraderEngines(
     const CoincenterInfo& coincenterInfo, const BalancePerExchange& balancePerExchange) const {
   ArrayOfMarketTraderEnginesPerMarketMap marketTraderEngines;
+
+  // Amounts that are not yet reserved by a market in real trade mode
+  BalancePerExchange remainingBalancePerExchange = balancePerExchange;
 
   for (const ExchangeStatus& exchangeStatus : _exchangeStatusVector) {
     const schema::AutoTradeExchangeConfig& publicExchangeAutoTradeOptions =
@@ -147,8 +225,25 @@ AutoTradeProcessor::ArrayOfMarketTraderEnginesPerMarketMap AutoTradeProcessor::c
         throw exception("Should not happen - market already exists in market trader engines");
       }
 
-      log::info("Auto trade {} on {} starts with {} and {}", marketStatus.market, EnumToString(exchangeNameEnum),
-                baseStartAmount, quoteStartAmount);
+      const bool isRealTradeMode = autoTradeMarketConfig.tradeMode == TradeMode::real;
+      std::unique_ptr<AbstractOrderExecutor> orderExecutor;
+      if (isRealTradeMode) {
+        if (marketStatus.privateExchangeNames.empty()) {
+          throw invalid_argument("Real orders need at least one account for {} on {}", marketStatus.market,
+                                 EnumToString(exchangeNameEnum));
+        }
+        orderExecutor = std::make_unique<AccountsOrderExecutor>(
+            marketStatus.market, ReserveStartAmounts(marketStatus.privateExchangeNames, baseStartAmount,
+                                                     quoteStartAmount, remainingBalancePerExchange));
+      }
+
+      it->second.startLiveMode(exchangeNameEnum, ComputeProfitAndLossBounds(autoTradeMarketConfig.stopCriteria),
+                               std::move(orderExecutor));
+
+      log::log(isRealTradeMode ? log::level::warn : log::level::info,
+               "Auto trade {} on {} starts with {} and {}, with {} orders", marketStatus.market,
+               EnumToString(exchangeNameEnum), baseStartAmount, quoteStartAmount,
+               isRealTradeMode ? "REAL" : "simulated");
     }
   }
 

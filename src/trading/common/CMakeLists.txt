@@ -12,3 +12,10 @@ add_unit_test(
   LIBRARIES
   coincenter_trading-common
 )
+
+add_unit_test(
+  market-trader-engine_test
+  test/market-trader-engine_test.cpp
+  LIBRARIES
+  coincenter_trading-common
+)
