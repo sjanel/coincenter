@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -23,6 +24,22 @@ namespace cct {
 MarketTraderEngineState::MarketTraderEngineState(MonetaryAmount startAmountBase, MonetaryAmount startAmountQuote)
     : _availableBaseAmount(startAmountBase), _availableQuoteAmount(startAmountQuote) {}
 
+std::optional<TradeSide> MarketTraderEngineState::lastOrderSide() const {
+  std::optional<TradeSide> lastSide;
+  int32_t lastId = 0;
+  const auto updateLastSide = [&lastSide, &lastId](const auto& order) {
+    // Orders are not sorted by identifier, as the closed ones are sorted by the time of their first match
+    const auto orderId = StringToIntegral<int32_t>(order.id());
+    if (orderId > lastId) {
+      lastId = orderId;
+      lastSide = order.side();
+    }
+  };
+  std::ranges::for_each(_openedOrders, updateLastSide);
+  std::ranges::for_each(_closedOrders, updateLastSide);
+  return lastSide;
+}
+
 MonetaryAmount MarketTraderEngineState::computeBuyFrom(TraderCommand traderCommand) const {
   return (_availableQuoteAmount * traderCommand.amountIntensityPercentage()) / 100;
 }
@@ -38,11 +55,7 @@ void MarketTraderEngineState::placeBuyOrder(const schema::ExchangeConfig& exchan
   _availableBaseAmount += exchangeConfig.tradeFees.applyFee(matchedVolume, feeType);
   _availableQuoteAmount -= from;
 
-  if (remainingVolume == 0) {
-    _closedOrders.emplace_back(nextOrderId(), matchedVolume, price, placedTime, placedTime, TradeSide::buy);
-  } else {
-    _openedOrders.emplace_back(nextOrderId(), matchedVolume, remainingVolume, price, placedTime, TradeSide::buy);
-  }
+  addSimulatedOrder(matchedVolume, remainingVolume, price, placedTime, TradeSide::buy);
 }
 
 void MarketTraderEngineState::placeSellOrder(const schema::ExchangeConfig& exchangeConfig, TimePoint placedTime,
@@ -52,10 +65,20 @@ void MarketTraderEngineState::placeSellOrder(const schema::ExchangeConfig& excha
   _availableBaseAmount -= (remainingVolume + matchedVolume);
   _availableQuoteAmount += exchangeConfig.tradeFees.applyFee(matchedVolume.toNeutral() * price, feeType);
 
-  if (remainingVolume == 0) {
-    _closedOrders.emplace_back(nextOrderId(), matchedVolume, price, placedTime, placedTime, TradeSide::sell);
-  } else {
-    _openedOrders.emplace_back(nextOrderId(), matchedVolume, remainingVolume, price, placedTime, TradeSide::sell);
+  addSimulatedOrder(matchedVolume, remainingVolume, price, placedTime, TradeSide::sell);
+}
+
+void MarketTraderEngineState::addSimulatedOrder(MonetaryAmount matchedVolume, MonetaryAmount remainingVolume,
+                                                MonetaryAmount price, TimePoint placedTime, TradeSide tradeSide) {
+  const auto orderId = nextOrderId();
+
+  // A partially matched order is both in the closed and opened orders, its next matched parts will be merged into the
+  // closed one. Otherwise its first part would be lost.
+  if (matchedVolume != 0 || remainingVolume == 0) {
+    _closedOrders.emplace_back(orderId, matchedVolume, price, placedTime, placedTime, tradeSide);
+  }
+  if (remainingVolume != 0) {
+    _openedOrders.emplace_back(orderId, matchedVolume, remainingVolume, price, placedTime, tradeSide);
   }
 }
 

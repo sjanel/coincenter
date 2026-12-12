@@ -50,9 +50,6 @@ class MeanReversionMarketTrader : public AbstractMarketTrader {
  private:
   Parameters _parameters;
   TimePoint _lastDecisionTime;
-  // Current exposure side from the last action: 0 = initial, +1 = heavy base (last action was a buy),
-  // -1 = heavy quote (last action was a sell). Prevents repeated entries on the same side.
-  int8_t _side{0};
 };
 
 }  // namespace cct

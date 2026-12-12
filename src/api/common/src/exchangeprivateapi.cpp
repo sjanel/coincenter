@@ -242,7 +242,8 @@ void ExchangePrivate::marketTradeProcess(MonetaryAmount from, const TradeOptions
       OrderInfo cancelledOrderInfo = cancelOrder(orderId, tradeContext);
       totalTradedAmounts += cancelledOrderInfo.tradedAmounts;
       from -= cancelledOrderInfo.tradedAmounts.from;
-      if (from == 0) {
+      if (from <= 0) {
+        // It can be negative if the fees have been added to the matched amount
         log::debug("Order {} matched with last traded amounts {} while cancelling", orderId,
                    cancelledOrderInfo.tradedAmounts);
         break;

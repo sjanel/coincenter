@@ -186,6 +186,69 @@ TEST_F(ExchangePrivateTest, TradeIsInterruptedIfOrderStatusIsUnknown) {
   EXPECT_EQ(exchangePrivate.trade(from, market.quote(), tradeOptions), zeroTradedAmounts);
 }
 
+// Fees charged in addition to the matched amount should not lead to a new order of a negative amount
+TEST_F(ExchangePrivateTest, TradeEndsIfOrderIsMatchedWithFeesWhileCancelling) {
+  tradeBaseExpectCalls();
+
+  const MonetaryAmount from(10000, market.quote());
+  const TradedAmounts zeroTradedAmounts(market.quote(), market.base());
+  const TradedAmounts matchedAmounts(MonetaryAmount("10010EUR"), MonetaryAmount("4.3ETH"));
+
+  EXPECT_CALL(exchangePublic, queryOrderBook(market, testing::_))
+      .WillOnce(testing::Return(marketOrderBook1))
+      .WillRepeatedly(testing::Return(marketOrderBook2));
+  EXPECT_CALL(exchangePrivate, placeOrder(testing::_, testing::_, testing::_, testing::_))
+      .WillOnce(testing::Return(PlaceOrderInfo(OrderInfo(zeroTradedAmounts, false), OrderId("Order # 0"))));
+  EXPECT_CALL(exchangePrivate, queryOrderInfo(testing::_, testing::_))
+      .WillRepeatedly(testing::Return(OrderInfo(zeroTradedAmounts, false)));
+  EXPECT_CALL(exchangePrivate, cancelOrder(testing::_, testing::_))
+      .WillOnce(testing::Return(OrderInfo(matchedAmounts, true)));
+
+  const TradeOptions tradeOptions(PriceOptions{}, TradeTimeoutAction::cancel, TradeMode::real, Duration::max(),
+                                  Duration::zero(), TradeTypePolicy::kForceMultiTrade);
+  EXPECT_EQ(exchangePrivate.trade(from, market.base(), tradeOptions), matchedAmounts);
+}
+
+class ExchangePrivateCancelledOrderTest : public ::testing::Test {
+ protected:
+  // To call the protected static method
+  class CancelledOrderQuerier : public ExchangePrivate {
+   public:
+    using ExchangePrivate::QueryCancelledOrderInfo;
+  };
+
+  // The order is closed after given number of queries
+  OrderInfo queryCancelledOrderInfo(int nbQueriesBeforeClosed) {
+    return CancelledOrderQuerier::QueryCancelledOrderInfo(
+        "ID1",
+        [this, nbQueriesBeforeClosed] {
+          return OrderInfo(TradedAmounts(MonetaryAmount(++nbQueries, "ETH"), MonetaryAmount("0EUR")),
+                           nbQueries >= nbQueriesBeforeClosed);
+        },
+        Duration{});
+  }
+
+  int nbQueries{};
+};
+
+TEST_F(ExchangePrivateCancelledOrderTest, OrderIsImmediatelyClosed) {
+  EXPECT_TRUE(queryCancelledOrderInfo(1).isClosed);
+  EXPECT_EQ(nbQueries, 1);
+}
+
+// Some exchanges cancel the order a bit after the request. The last status is the right one.
+TEST_F(ExchangePrivateCancelledOrderTest, OrderIsClosedLater) {
+  const OrderInfo orderInfo = queryCancelledOrderInfo(4);
+  EXPECT_TRUE(orderInfo.isClosed);
+  EXPECT_EQ(orderInfo.tradedAmounts.from, MonetaryAmount("4ETH"));
+  EXPECT_EQ(nbQueries, 4);
+}
+
+TEST_F(ExchangePrivateCancelledOrderTest, ThrowsIfOrderIsNeverClosed) {
+  EXPECT_THROW(queryCancelledOrderInfo(1000), exception);
+  EXPECT_LT(nbQueries, 10);
+}
+
 TEST_F(ExchangePrivateTest, TradeAsyncPolicyTaker) {
   tradeBaseExpectCalls();
 

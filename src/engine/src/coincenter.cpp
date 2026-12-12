@@ -345,6 +345,11 @@ ReplayResults Coincenter::replay(const AbstractMarketTraderFactory& marketTrader
       // trade
       auto marketTraderEngines =
           createMarketTraderEnginesForReplay(replayOptions, replayMarket, exchangesWithThisMarketData);
+      if (marketTraderEngines.empty()) {
+        // An empty list of exchanges would be interpreted as all exchanges
+        log::error("Skip replay of {} with {}, no exchange has start amounts for it", replayMarket, algorithmName);
+        continue;
+      }
 
       MarketTradingGlobalResultPerExchange marketTradingResultPerExchange = replayAlgorithm(
           marketTraderFactory, algorithmName, replayOptions, marketTraderEngines, exchangesWithThisMarketData);

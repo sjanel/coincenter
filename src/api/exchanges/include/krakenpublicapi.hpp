@@ -63,6 +63,7 @@ class KrakenPublic : public ExchangePublic {
 
  private:
   friend class KrakenPrivate;
+  friend class KrakenPublicPairsTest;
 
   struct TradableCurrenciesFunc {
     CurrencyExchangeFlatSet operator()();

@@ -88,6 +88,23 @@ bool CheckCurrencyExchange(std::string_view krakenEntryCurrencyCode, std::string
   return true;
 }
 
+/// Finds the data of a query on a single pair.
+/// The keys cannot be compared to the requested pair, as Kraken may answer with a longer name for old currencies (for
+/// instance 'XXBTZEUR' for 'XBTEUR', but 'SOLEUR' for 'SOLEUR').
+/// @return a pointer to the data, or nullptr if there is none
+template <class ResultMap>
+const typename ResultMap::mapped_type* FindSinglePairData(const ResultMap& result, std::string_view krakenPair) {
+  // Not a pair, only present in the trades
+  static constexpr std::string_view kLastKey = "last";
+
+  const auto dataIt = std::ranges::find_if(result, [](const auto& keyData) { return keyData.first != kLastKey; });
+  if (dataIt == result.end()) {
+    log::error("No data returned by Kraken for pair {}", krakenPair);
+    return nullptr;
+  }
+  return &dataIt->second;
+}
+
 }  // namespace
 
 KrakenPublic::KrakenPublic(const CoincenterInfo& config, FiatConverter& fiatConverter, CommonAPI& commonAPI)
@@ -277,11 +294,11 @@ MarketOrderBook KrakenPublic::OrderBookFunc::operator()(Market mk, int count) {
 
   const auto result =
       PublicQuery<schema::kraken::Depth>(_httpClient, "/public/Depth", {{"pair", krakenAssetPair}, {"count", count}});
-  const auto dataIt = result.result.find(krakenAssetPair);
+  const auto* pData = FindSinglePairData(result.result, krakenAssetPair);
   const auto nowTime = Clock::now();
-  if (dataIt != result.result.end()) {
-    const auto& asks = dataIt->second.asks;
-    const auto& bids = dataIt->second.bids;
+  if (pData != nullptr) {
+    const auto& asks = pData->asks;
+    const auto& bids = pData->bids;
     orderBookLines.reserve(asks.size() + bids.size());
     for (const auto asksOrBids : {&asks, &bids}) {
       const auto type = asksOrBids == &asks ? OrderBookLine::Type::kAsk : OrderBookLine::Type::kBid;
@@ -315,9 +332,9 @@ KrakenPublic::TickerFunc::Last24hTradedVolumeAndLatestPricePair KrakenPublic::Ti
   if (krakenMarket.isDefined()) {
     const auto krakenPair = krakenMarket.assetsPairStrUpper();
     const auto result = PublicQuery<schema::kraken::Ticker>(_httpClient, "/public/Ticker", {{"pair", krakenPair}});
-    const auto dataIt = result.result.find(krakenPair);
-    if (dataIt != result.result.end()) {
-      return {MonetaryAmount(dataIt->second.v[1], mk.base()), MonetaryAmount(dataIt->second.c[0], mk.quote())};
+    const auto* pData = FindSinglePairData(result.result, krakenPair);
+    if (pData != nullptr) {
+      return {MonetaryAmount(pData->v[1], mk.base()), MonetaryAmount(pData->c[0], mk.quote())};
     }
   }
 
@@ -333,10 +350,10 @@ PublicTradeVector KrakenPublic::queryLastTrades(Market mk, int nbLastTrades) {
     const auto result = PublicQuery<schema::kraken::Trades>(_httpClient, "/public/Trades",
                                                             {{"pair", krakenPair}, {"count", nbLastTrades}});
 
-    const auto dataIt = result.result.find(krakenPair);
+    const auto* pData = FindSinglePairData(result.result, krakenPair);
 
-    if (dataIt != result.result.end()) {
-      const auto& lastTrades = std::get<schema::kraken::Trades::Data>(dataIt->second);
+    if (pData != nullptr) {
+      const auto& lastTrades = std::get<schema::kraken::Trades::Data>(*pData);
 
       ret.reserve(static_cast<PublicTradeVector::size_type>(lastTrades.size()));
       for (const auto& det : lastTrades) {

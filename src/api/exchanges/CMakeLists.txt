@@ -32,6 +32,11 @@ add_exchange_test(
 )
 
 add_exchange_test(
+  binance_order_status_test
+  test/binance_order_status_test.cpp
+)
+
+add_exchange_test(
   bithumbapi_test
   test/bithumbapi_test.cpp
 )
@@ -64,6 +69,11 @@ add_exchange_test(
 add_exchange_test(
   krakenapi_test
   test/krakenapi_test.cpp
+)
+
+add_exchange_test(
+  kraken_public_pairs_test
+  test/kraken_public_pairs_test.cpp
 )
 
 add_exchange_test(

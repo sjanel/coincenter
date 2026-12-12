@@ -6,6 +6,7 @@
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
 #include "cct_vector.hpp"
+#include "currencycode.hpp"
 #include "monetaryamount.hpp"
 
 namespace cct::schema::kucoin {
@@ -338,6 +339,8 @@ struct V1OrderInfo {
     MonetaryAmount size;
     MonetaryAmount dealSize;
     MonetaryAmount dealFunds;
+    MonetaryAmount fee;
+    CurrencyCode feeCurrency;
     bool isActive;
   } data;
 };

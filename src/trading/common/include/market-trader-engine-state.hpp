@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -14,6 +15,7 @@
 #include "timedef.hpp"
 #include "tradeinfo.hpp"
 #include "trader-command.hpp"
+#include "tradeside.hpp"
 
 namespace cct {
 
@@ -27,6 +29,11 @@ class MarketTraderEngineState {
 
   std::span<const OpenedOrder> openedOrders() const { return _openedOrders; }
   std::span<const ClosedOrder> closedOrders() const { return _closedOrders; }
+
+  /// Returns the side of the last order which is still opened or has been matched, even partially.
+  /// Market traders should rely on it instead of their last command to know their position, as a command does not
+  /// always lead to an order: it may be rejected by the exchange, or cancelled before any match.
+  [[nodiscard]] std::optional<TradeSide> lastOrderSide() const;
 
   using trivially_relocatable = std::bool_constant<is_trivially_relocatable_v<OpenedOrderVector> &&
                                                    is_trivially_relocatable_v<ClosedOrderVector>>::type;
@@ -70,6 +77,10 @@ class MarketTraderEngineState {
   void eraseClosedOpenedOrders(std::span<const OpenedOrder> closedOpenedOrders);
 
   void adjustAvailableAmountsCancel(const OpenedOrder& openedOrder);
+
+  /// Registers a new simulated order, whose 'matchedVolume' has been immediately matched.
+  void addSimulatedOrder(MonetaryAmount matchedVolume, MonetaryAmount remainingVolume, MonetaryAmount price,
+                         TimePoint placedTime, TradeSide tradeSide);
 
   MonetaryAmount _availableBaseAmount;
   MonetaryAmount _availableQuoteAmount;

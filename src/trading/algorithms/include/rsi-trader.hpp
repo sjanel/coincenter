@@ -49,8 +49,6 @@ class RsiMarketTrader : public AbstractMarketTrader {
  private:
   Parameters _parameters;
   TimePoint _lastDecisionTime;
-  // 0 = initial, +1 = heavy base (last action was a buy), -1 = heavy quote (last action was a sell).
-  int8_t _side{0};
 };
 
 }  // namespace cct

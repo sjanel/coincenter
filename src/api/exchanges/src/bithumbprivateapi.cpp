@@ -978,7 +978,8 @@ OrderInfo BithumbPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext
 
   const bool isClosed = ordersReply.data.empty() || ordersReply.data.front().order_id != orderId;
   OrderInfo orderInfo{TradedAmounts(fromCurrencyCode, toCurrencyCode), isClosed};
-  if (!isClosed) {
+  if (!isClosed && ordersReply.data.front().units_remaining == ordersReply.data.front().units) {
+    // Nothing has been matched yet
     return orderInfo;
   }
 

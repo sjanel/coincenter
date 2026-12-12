@@ -36,6 +36,7 @@
 #include "timedef.hpp"
 #include "timestring.hpp"
 #include "trade-range-stats.hpp"
+#include "tradedamounts.hpp"
 #include "tradeinfo.hpp"
 #include "trader-command.hpp"
 #include "tradeside.hpp"
@@ -538,12 +539,10 @@ MonetaryAmount MarketTraderEngine::cancelOrder(int32_t orderId) {
     const api::OrderInfo orderInfo = _orderExecutor->cancelOrder(order.id());
     updateExecutedOrder(order, orderInfo, Clock::now());
 
-    const MonetaryAmount zeroVolume(0, _market.base());
     if (!orderInfo.isClosed) {
-      return zeroVolume;
+      return MonetaryAmount(0, _market.base());
     }
-    remainingVolume =
-        std::max(order.originalVolume() - MatchedVolume(order.side(), orderInfo.tradedAmounts), zeroVolume);
+    remainingVolume = computeUnmatchedVolume(order, orderInfo.tradedAmounts);
   } else {
     _marketTraderEngineState.cancelOpenedOrder(orderId);
   }
@@ -551,6 +550,35 @@ MonetaryAmount MarketTraderEngine::cancelOrder(int32_t orderId) {
   logOrder("cancels", orderId, order.side(), remainingVolume, order.price());
 
   return remainingVolume;
+}
+
+MonetaryAmount MarketTraderEngine::computeUnmatchedVolume(const OpenedOrder& order,
+                                                          const TradedAmounts& tradedAmounts) const {
+  using FeeType = schema::ExchangeTradeFeesConfig::FeeType;
+
+  const MonetaryAmount zeroVolume(0, _market.base());
+  const MonetaryAmount originalVolume = order.originalVolume();
+  const MonetaryAmount unmatchedVolume =
+      std::max(originalVolume - MatchedVolume(order.side(), tradedAmounts), zeroVolume);
+  if (order.side() == TradeSide::sell || unmatchedVolume == 0) {
+    return unmatchedVolume;
+  }
+
+  // The volume received by a buy is net of fees, they should not be mistaken for an unmatched part.
+  const auto& tradeFees = _exchangeConfig.tradeFees;
+  const MonetaryAmount minFullyMatchedVolume =
+      std::min(tradeFees.applyFee(originalVolume, FeeType::Maker), tradeFees.applyFee(originalVolume, FeeType::Taker));
+  if (tradedAmounts.to >= minFullyMatchedVolume) {
+    return zeroVolume;
+  }
+
+  // The spent amount does not depend on the configured fees, but it is lower than expected if the order has been
+  // matched at a better price: take the most restrictive of both.
+  const MonetaryAmount unspentAmount = (originalVolume.toNeutral() * order.price()) - tradedAmounts.from;
+  if (unspentAmount <= 0) {
+    return zeroVolume;
+  }
+  return std::min(unmatchedVolume, MonetaryAmount(unspentAmount / order.price(), _market.base()));
 }
 
 void MarketTraderEngine::cancelAllOrders() {
@@ -578,15 +606,18 @@ void MarketTraderEngine::checkOpenedOrdersMatching(const MarketOrderBook& market
 
   _newlyClosedOrders.clear();
   for (const OpenedOrder& openedOrder : _marketTraderEngineState.openedOrders()) {
-    const auto [newMatchedVolume, avgPrice] = marketOrderBook.avgPriceAndMatchedVolume(
-        openedOrder.side(), openedOrder.remainingVolume(), openedOrder.price());
+    // The opened order was in the order book before the ones that match it, so it is matched at its own price even if
+    // the new limit price is better.
+    const MonetaryAmount price = openedOrder.price();
+    const MonetaryAmount newMatchedVolume =
+        marketOrderBook.avgPriceAndMatchedVolume(openedOrder.side(), openedOrder.remainingVolume(), price).amount;
     if (newMatchedVolume == 0) {
       continue;
     }
 
-    logOrder("matches", StringToIntegral<int32_t>(openedOrder.id()), openedOrder.side(), newMatchedVolume, avgPrice);
+    logOrder("matches", StringToIntegral<int32_t>(openedOrder.id()), openedOrder.side(), newMatchedVolume, price);
 
-    _marketTraderEngineState.countMatchedPart(_exchangeConfig, openedOrder, avgPrice, newMatchedVolume,
+    _marketTraderEngineState.countMatchedPart(_exchangeConfig, openedOrder, price, newMatchedVolume,
                                               marketOrderBook.time());
 
     if (newMatchedVolume == openedOrder.remainingVolume()) {
