@@ -38,7 +38,7 @@ MarketTraderEngine::MarketTraderEngine(const schema::ExchangeConfig& exchangeCon
       _exchangeConfig(exchangeConfig),
       _market(market),
       _marketTraderEngineState(startAmountBase, startAmountQuote) {
-  if (market != this->market()) {
+  if (startAmountBase.currencyCode() != market.base() || startAmountQuote.currencyCode() != market.quote()) {
     throw exception("Inconsistent market {} and start amounts {} & {} for MarketTraderEngine", market, startAmountBase,
                     startAmountQuote);
   }

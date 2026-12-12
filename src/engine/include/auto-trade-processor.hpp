@@ -9,6 +9,7 @@
 #include "exchange-names.hpp"
 #include "market-trader-engine.hpp"
 #include "market.hpp"
+#include "queryresulttypes.hpp"
 #include "timedef.hpp"
 
 namespace cct {
@@ -31,13 +32,19 @@ class AutoTradeProcessor {
 
   using SelectedMarketVector = SmallVector<SelectedMarket, kTypicalNbPrivateAccounts>;
 
+  /// Returns the markets that should be queried now, at most one per exchange.
+  /// Waits until the next query time of all markets if it is too early to query any of them.
   SelectedMarketVector computeSelectedMarkets();
 
+  /// Creates one market trader engine per market.
+  /// @param balancePerExchange available amounts of the accounts, used only for the start amounts that are percentages.
   [[nodiscard]] ArrayOfMarketTraderEnginesPerMarketMap createMarketTraderEngines(
-      const CoincenterInfo& coincenterInfo) const;
+      const CoincenterInfo& coincenterInfo, const BalancePerExchange& balancePerExchange) const;
 
  private:
   struct MarketStatus {
+    TimePoint nextQueryTime() const { return lastQueryTime + pMarketAutoTradeOptions->repeatTime.duration; }
+
     ExchangeNames privateExchangeNames;
     Market market;
     TimePoint lastQueryTime;

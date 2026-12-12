@@ -3,10 +3,16 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <string_view>
 
+#include "cct_exception.hpp"
+#include "cct_invalid_argument_exception.hpp"
 #include "cct_json.hpp"
 #include "cct_string.hpp"
 #include "cct_vector.hpp"
+#include "market.hpp"
+#include "monetaryamount.hpp"
+#include "read-json.hpp"
 
 namespace cct::schema {
 
@@ -37,6 +43,58 @@ TEST(AutoTradeConfigTest, StopCriteriaRoundTrip) {
   ASSERT_FALSE(ec);
 
   EXPECT_EQ(str, kJson);
+}
+
+TEST(AutoTradeConfigTest, StartAmountAbsolute) {
+  for (const std::string_view startAmountStr : {"0.5BTC", "0.5 BTC", "0.5btc"}) {
+    const AutoTradeStartAmount startAmount(startAmountStr);
+
+    EXPECT_FALSE(startAmount.isPercentage());
+    EXPECT_EQ(startAmount.amount(), MonetaryAmount("0.5BTC"));
+  }
+  EXPECT_EQ(AutoTradeStartAmount("0EUR").amount(), MonetaryAmount(0, "EUR"));
+}
+
+TEST(AutoTradeConfigTest, StartAmountPercentage) {
+  const AutoTradeStartAmount startAmount("50%EUR");
+
+  EXPECT_TRUE(startAmount.isPercentage());
+  // The percent sign should not be part of the currency
+  EXPECT_EQ(startAmount.amount(), MonetaryAmount("50EUR"));
+
+  EXPECT_EQ(AutoTradeStartAmount("33.33%usdt").amount(), MonetaryAmount("33.33USDT"));
+  EXPECT_EQ(AutoTradeStartAmount("100%USDT").amount(), MonetaryAmount("100USDT"));
+}
+
+TEST(AutoTradeConfigTest, InvalidStartAmount) {
+  EXPECT_THROW(AutoTradeStartAmount("100.01%EUR"), invalid_argument);
+  EXPECT_THROW(AutoTradeStartAmount("-50%EUR"), invalid_argument);
+  EXPECT_THROW(AutoTradeStartAmount("-50EUR"), invalid_argument);
+  EXPECT_THROW(AutoTradeStartAmount("EUR"), invalid_argument);
+}
+
+TEST(AutoTradeConfigTest, StartAmountsFromJson) {
+  static constexpr std::string_view kJson =
+      R"({"kraken":{"BTC-EUR":{"accounts":["user1"],"baseStartAmount":"0.5BTC","quoteStartAmount":"50%EUR"}}})";
+
+  AutoTradeConfig autoTradeConfig;
+  ReadExactJsonOrThrow(kJson, autoTradeConfig);
+
+  ASSERT_EQ(autoTradeConfig.size(), 1U);
+
+  const AutoTradeMarketConfig& marketConfig = autoTradeConfig.front().second.at(Market("BTC", "EUR"));
+
+  EXPECT_FALSE(marketConfig.baseStartAmount.isPercentage());
+  EXPECT_EQ(marketConfig.baseStartAmount.amount(), MonetaryAmount("0.5BTC"));
+  EXPECT_TRUE(marketConfig.quoteStartAmount.isPercentage());
+  EXPECT_EQ(marketConfig.quoteStartAmount.amount(), MonetaryAmount("50EUR"));
+}
+
+TEST(AutoTradeConfigTest, InvalidStartAmountFromJsonThrows) {
+  AutoTradeConfig autoTradeConfig;
+
+  EXPECT_THROW(ReadExactJsonOrThrow(R"({"kraken":{"BTC-EUR":{"quoteStartAmount":"150%EUR"}}})", autoTradeConfig),
+               exception);
 }
 
 }  // namespace cct::schema

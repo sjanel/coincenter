@@ -128,4 +128,20 @@ The history is the same in replay and in live mode (`auto-trade` command). It is
 | `trend-medium`                              | 24 hours         |
 | `trend-slow`                                | 48 hours         |
 
+#### Live mode configuration
+
+The `auto-trade` command takes the path of a json file as argument, see [this example](data/static/auto-trade-example.json). Markets are listed by exchange, with the following fields among others:
+
+| Name               | Example    | Description                                                                                    |
+| ------------------ | ---------- | ---------------------------------------------------------------------------------------------- |
+| `repeatTime`       | `"5s"`     | Minimum time between two queries of this market                                                |
+| `baseStartAmount`  | `"0.5BTC"` | Amount of the base currency of the market available at the start, absolute or as a percentage  |
+| `quoteStartAmount` | `"50%EUR"` | Amount of the quote currency of the market available at the start, absolute or as a percentage |
+
+Each market has its own query frequency. However, markets of a same exchange are queried one by one, so the effective time between two queries can be larger than `repeatTime` if there are many of them.
+
+A start amount percentage (between 0 and 100, may be a decimal number) is relative to the total available amount of the `accounts` of the market. It is computed only once at the start of the command, which queries the balance of the accounts for this. Each market is computed independently: if several markets share a same account and currency, make sure that the sum of their percentages does not exceed 100 %.
+
+The command stops immediately with an error if a start amount is not in the corresponding currency of the market, or if it's a percentage and there is no key for one of the accounts.
+
 TODO: extend this documentation.
