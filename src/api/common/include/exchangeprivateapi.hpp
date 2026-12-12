@@ -3,6 +3,7 @@
 #include <exception>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "apikey.hpp"
@@ -10,6 +11,7 @@
 #include "balanceportfolio.hpp"
 #include "cache-file-updator-interface.hpp"
 #include "cachedresultvault.hpp"
+#include "cct_exception.hpp"
 #include "cct_log.hpp"
 #include "currencycode.hpp"
 #include "currencyexchangeflatset.hpp"
@@ -23,6 +25,7 @@
 #include "orderid.hpp"
 #include "ordersconstraints.hpp"
 #include "permanentrequestoptions.hpp"
+#include "timedef.hpp"
 #include "tradedamounts.hpp"
 #include "tradeinfo.hpp"
 #include "wallet.hpp"
@@ -171,6 +174,27 @@ class ExchangePrivate : public CacheFileUpdatorInterface {
                  e.what());
     }
     return OrderInfo{TradedAmounts(tradeContext.fromCur(), tradeContext.toCur())};
+  }
+
+  /// Returns the final status of an order whose cancel has been requested, given by 'queryStatus'.
+  /// Some exchanges only register the request and cancel the order a bit later: its status is queried several times if
+  /// needed, for less than 2 seconds in total with the default delay (plus the time of the queries).
+  /// An exception is thrown if the order is still opened after that, or if a query fails.
+  template <class QueryStatusFunc>
+  static OrderInfo QueryCancelledOrderInfo(OrderIdView orderId, QueryStatusFunc queryStatus,
+                                           Duration retryDelay = milliseconds(50)) {
+    static constexpr int kNbMaxQueries = 6;
+    for (int queryPos = 0; queryPos < kNbMaxQueries; ++queryPos) {
+      if (queryPos != 0) {
+        std::this_thread::sleep_for(retryDelay);
+        retryDelay *= 2;
+      }
+      const OrderInfo orderInfo = queryStatus();
+      if (orderInfo.isClosed) {
+        return orderInfo;
+      }
+    }
+    throw exception("Order '{}' is still opened after its cancel", orderId);
   }
 
   /// Orders a withdraw in mode fire and forget.

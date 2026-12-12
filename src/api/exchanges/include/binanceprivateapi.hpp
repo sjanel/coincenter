@@ -5,6 +5,7 @@
 
 #include "balanceoptions.hpp"
 #include "balanceportfolio.hpp"
+#include "binance-schema.hpp"
 #include "cachedresult.hpp"
 #include "currencycode.hpp"
 #include "currencyexchangeflatset.hpp"
@@ -13,7 +14,6 @@
 #include "exchangeprivateapitypes.hpp"
 #include "httpclient.hpp"
 #include "httppostdata.hpp"
-#include "httprequesttype.hpp"
 #include "monetaryamount.hpp"
 #include "ordersconstraints.hpp"
 #include "timedef.hpp"
@@ -68,13 +68,9 @@ class BinancePrivate : public ExchangePrivate {
   PlaceOrderInfo placeOrder(MonetaryAmount from, MonetaryAmount volume, MonetaryAmount price,
                             const TradeInfo& tradeInfo) override;
 
-  OrderInfo cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) override {
-    return queryOrder(orderId, tradeContext, HttpRequestType::kDelete);
-  }
+  OrderInfo cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) override;
 
-  OrderInfo queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) override {
-    return queryOrder(orderId, tradeContext, HttpRequestType::kGet);
-  }
+  OrderInfo queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) override;
 
   InitiatedWithdrawInfo launchWithdraw(MonetaryAmount grossAmount, Wallet&& destinationWallet) override;
 
@@ -82,7 +78,9 @@ class BinancePrivate : public ExchangePrivate {
                                              const SentWithdrawInfo& sentWithdrawInfo) override;
 
  private:
-  OrderInfo queryOrder(OrderIdView orderId, const TradeContext& tradeContext, HttpRequestType requestType);
+  /// Completes the status of an order with its trades, if it has been matched.
+  OrderInfo computeOrderInfo(OrderIdView orderId, const TradeContext& tradeContext,
+                             const schema::binance::V3GetOrder& order);
 
   bool checkMarketAppendSymbol(Market mk, HttpPostData& params);
 

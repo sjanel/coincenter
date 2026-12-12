@@ -13,8 +13,11 @@
 #include <utility>
 
 #include "abstract-market-trader.hpp"
+#include "abstract-order-executor.hpp"
 #include "cct_exception.hpp"
+#include "cct_vector.hpp"
 #include "exchange-config.hpp"
+#include "exchange-name-enum.hpp"
 #include "exchangeprivateapitypes.hpp"
 #include "market-data-view.hpp"
 #include "market-order-book-vector.hpp"
@@ -26,11 +29,14 @@
 #include "mean-reversion-trader.hpp"
 #include "monetaryamount.hpp"
 #include "order-book-line.hpp"
+#include "orderid.hpp"
 #include "priceoptionsdef.hpp"
 #include "public-trade-vector.hpp"
 #include "rsi-trader.hpp"
 #include "timedef.hpp"
 #include "trade-range-stats.hpp"
+#include "tradedamounts.hpp"
+#include "tradeinfo.hpp"
 #include "trader-command.hpp"
 #include "tradeside.hpp"
 #include "volumeandpricenbdecimals.hpp"
@@ -284,6 +290,105 @@ TEST_F(MarketTraderSuiteTest, RsiBuysWhenOversold) {
   engine.tradeRange(std::move(orderBooks), PublicTradeVector{});
 
   EXPECT_GT(engine.marketTraderEngineState().availableBaseAmount(), MonetaryAmount("0SOL"));
+}
+
+class MarketTraderRejectedOrdersTest : public MarketTraderSuiteTest {
+ protected:
+  // Order executor that rejects the first orders, and then immediately matches the other ones at their price.
+  class RejectingOrderExecutor : public AbstractOrderExecutor {
+   public:
+    RejectingOrderExecutor(int nbRejections, vector<TradeSide>& placedSides)
+        : _placedSides(placedSides), _nbRejections(nbRejections) {}
+
+    [[nodiscard]] MonetaryAmount availableBaseAmount() const override { return _base; }
+    [[nodiscard]] MonetaryAmount availableQuoteAmount() const override { return _quote; }
+
+    api::OrderInfo placeOrder([[maybe_unused]] OrderIdView orderId, TradeSide tradeSide, MonetaryAmount from,
+                              MonetaryAmount price, [[maybe_unused]] PriceStrategy priceStrategy) override {
+      _placedSides.push_back(tradeSide);
+
+      const bool isSell = tradeSide == TradeSide::sell;
+      if (static_cast<int>(_placedSides.size()) <= _nbRejections) {
+        return {isSell ? TradedAmounts("SOL", "EUR") : TradedAmounts("EUR", "SOL"), true};
+      }
+
+      const MonetaryAmount to = isSell ? from.toNeutral() * price : MonetaryAmount(from / price, "SOL");
+      (isSell ? _base : _quote) -= from;
+      (isSell ? _quote : _base) += to;
+      return {TradedAmounts(from, to), true};
+    }
+
+    api::OrderInfo queryOrder([[maybe_unused]] OrderIdView orderId) override { return {}; }
+    api::OrderInfo cancelOrder([[maybe_unused]] OrderIdView orderId) override { return {}; }
+
+   private:
+    MonetaryAmount _base{"10SOL"};
+    MonetaryAmount _quote{"1000EUR"};
+    vector<TradeSide>& _placedSides;
+    int _nbRejections;
+  };
+
+  // One order book per minute with given prices. The first 'nbRejections' orders are rejected.
+  template <class MarketTraderT>
+  vector<TradeSide> computePlacedSides(const typename MarketTraderT::Parameters& parameters,
+                                       std::span<const double> prices, int nbRejections) {
+    vector<TradeSide> placedSides;
+
+    MarketTraderEngine engine(exchangeConfig, market, MonetaryAmount("10SOL"), MonetaryAmount("1000EUR"));
+    engine.registerMarketTrader(
+        std::make_unique<MarketTraderT>(MarketTraderT::kName, engine.marketTraderEngineState(), parameters));
+    engine.startLiveMode(ExchangeNameEnum::kraken, ProfitAndLossBounds{},
+                         std::make_unique<RejectingOrderExecutor>(nbRejections, placedSides));
+
+    MarketOrderBookVector orderBooks;
+    TimePoint time = t0;
+    for (const double price : prices) {
+      orderBooks.push_back(MakeOrderBook(time, price));
+      time += std::chrono::minutes(1);
+    }
+    TradeByChunks(engine, orderBooks, 1);
+    return placedSides;
+  }
+};
+
+// The position of the algorithm should not change if its order is rejected: the buy should be tried again as long as
+// the price is low, and only once when it is accepted.
+TEST_F(MarketTraderRejectedOrdersTest, MeanReversionRetriesRejectedOrders) {
+  MeanReversionMarketTrader::Parameters params;
+  params.lookback = std::chrono::minutes(30);
+  params.entryZ = 1.5;
+
+  vector<double> prices(31, 100.0);
+  prices.insert(prices.end(), 3, 80.0);
+
+  const auto computeSides = [&](int nbRejections) {
+    return computePlacedSides<MeanReversionMarketTrader>(params, prices, nbRejections);
+  };
+
+  EXPECT_EQ(computeSides(0), vector<TradeSide>(1U, TradeSide::buy));
+  EXPECT_EQ(computeSides(2), vector<TradeSide>(3U, TradeSide::buy));
+}
+
+TEST_F(MarketTraderRejectedOrdersTest, RsiRetriesRejectedOrders) {
+  RsiMarketTrader::Parameters params;
+  params.samplingPeriod = std::chrono::minutes(1);
+  params.decisionInterval = std::chrono::minutes(1);
+
+  // Oversold, and then overbought
+  vector<double> prices;
+  for (int pos = 0; pos < 30; ++pos) {
+    prices.push_back(130.0 - pos);
+  }
+  for (int pos = 0; pos < 30; ++pos) {
+    prices.push_back(101.0 + pos);
+  }
+
+  const auto computeSides = [&](int nbRejections) {
+    return computePlacedSides<RsiMarketTrader>(params, prices, nbRejections);
+  };
+
+  EXPECT_EQ(computeSides(0), (vector<TradeSide>{TradeSide::buy, TradeSide::sell}));
+  EXPECT_EQ(computeSides(2), (vector<TradeSide>{TradeSide::buy, TradeSide::buy, TradeSide::buy, TradeSide::sell}));
 }
 
 // A failed query returns an empty order book: no order can be placed on it, whatever the command.

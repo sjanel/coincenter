@@ -20,6 +20,7 @@
 #include "balanceportfolio.hpp"
 #include "binance-common-api.hpp"
 #include "binance-common-schema.hpp"
+#include "binance-order-status.hpp"
 #include "binance-schema.hpp"
 #include "binancepublicapi.hpp"
 #include "cachedresult.hpp"
@@ -75,9 +76,10 @@ namespace {
 /// The number of retries should be sufficiently high to avoid program to crash because of this.
 /// It can happen to retry 10 times
 constexpr int kNbOrderRequestsRetries = 20;
+constexpr Duration kMaxOrderNotFoundRetryDelay = seconds(1);
 
 constexpr int kInvalidTimestamp = -1021;
-constexpr int kCancelRejectedStatusCode = -2011;
+constexpr int kNewOrderRejectedStatusCode = -2010;
 constexpr int kNoSuchOrderStatusCode = -2013;
 constexpr int kInvalidApiKey = -2015;
 
@@ -168,11 +170,10 @@ bool CheckErrorDoRetry(int statusCode, const T& ret, QueryDelayDir& queryDelayDi
       }
       break;
     }
-    case kCancelRejectedStatusCode:
-      [[fallthrough]];
     case kNoSuchOrderStatusCode:
       // Order does not exist : this may be possible when we query an order info too fast
       log::warn("Binance cannot find order");
+      sleepingTime = std::min(sleepingTime, kMaxOrderNotFoundRetryDelay);
       return true;
     case kInvalidApiKey:
       log::error("Binance reported invalid API Key error");
@@ -691,33 +692,12 @@ std::optional<MonetaryAmount> BinancePrivate::WithdrawFeesFunc::operator()(Curre
 }
 
 namespace {
-TradedAmounts ParseTrades(Market mk, CurrencyCode fromCurrencyCode, const auto& fillDetail) {
-  MonetaryAmount price(fillDetail.price, mk.quote());
-  MonetaryAmount quantity(fillDetail.qty, mk.base());
-  MonetaryAmount quantityTimesPrice = quantity.toNeutral() * price;
-  TradedAmounts detailTradedInfo(fromCurrencyCode == mk.quote() ? quantityTimesPrice : quantity,
-                                 fromCurrencyCode == mk.quote() ? quantity : quantityTimesPrice);
-  MonetaryAmount fee(fillDetail.commission, fillDetail.commissionAsset);
-  log::debug("Gross {} has been matched at {} price, with a fee of {}", quantity, price, fee);
-  if (fee.currencyCode() == detailTradedInfo.from.currencyCode()) {
-    detailTradedInfo.from += fee;
-  } else if (fee.currencyCode() == detailTradedInfo.to.currencyCode()) {
-    detailTradedInfo.to -= fee;
-  } else {
-    log::debug("Fee is deduced from {} which is outside {}, do not count it in this trade", fee.currencyStr(), mk);
+void LogIfNotFullyMatched(const ExchangeName& exchangeName, OrderIdView orderId, std::string_view status,
+                          const TradedAmounts& tradedAmounts) {
+  if (status != "FILLED" && status != "CANCELED") {
+    log::error("{} closed our order {} with status {}, traded amounts {}", exchangeName, orderId, status,
+               tradedAmounts);
   }
-  return detailTradedInfo;
-}
-
-TradedAmounts QueryOrdersAfterPlace(Market mk, CurrencyCode fromCurrencyCode, const auto& orderJson) {
-  CurrencyCode toCurrencyCode(fromCurrencyCode == mk.quote() ? mk.base() : mk.quote());
-  TradedAmounts ret(fromCurrencyCode, toCurrencyCode);
-
-  for (const auto& fillDetail : orderJson.fills) {
-    ret += ParseTrades(mk, fromCurrencyCode, fillDetail);
-  }
-
-  return ret;
 }
 }  // namespace
 
@@ -778,62 +758,67 @@ PlaceOrderInfo BinancePrivate::placeOrder(MonetaryAmount from, MonetaryAmount vo
 
   const std::string_view methodName = isSimulation ? "/api/v3/order/test" : "/api/v3/order";
 
-  auto result = PrivateQuery<schema::binance::V3NewOrder>(_httpClient, _apiKey, HttpRequestType::kPost, methodName,
-                                                          _queryDelay, placePostData);
-  if (isSimulation) {
+  static constexpr bool kThrowIfError = false;
+  const auto result = PrivateQuery<schema::binance::V3NewOrder>(_httpClient, _apiKey, HttpRequestType::kPost,
+                                                                methodName, _queryDelay, placePostData, kThrowIfError);
+  if (result.code) {
+    log::error("{} place order error {}: {}", exchangeName(), *result.code, result.msg.value_or(""));
+  }
+  if (isSimulation || result.code == kNewOrderRejectedStatusCode) {
     placeOrderInfo.setClosed();
     return placeOrderInfo;
   }
-  placeOrderInfo.orderId = IntegralToString(result.orderId);
-  std::string_view status = result.status;
-  if (status == "FILLED" || status == "REJECTED" || status == "EXPIRED") {
-    if (status == "FILLED") {
-      placeOrderInfo.tradedAmounts() += QueryOrdersAfterPlace(mk, fromCurrencyCode, result);
-    } else {
-      log::error("{} rejected our place order with status {}", _exchangePublic.name(), status);
-    }
+  if (result.orderId == 0) {
+    // Do not return a closed order, it would mean that it has been rejected
+    throw exception("{} did not return any id for the order", _exchangePublic.name());
+  }
 
+  placeOrderInfo.orderId = IntegralToString(result.orderId);
+  placeOrderInfo.tradedAmounts() =
+      ComputeBinanceTradedAmounts(tradeInfo.tradeContext, result.fills, result.executedQty, result.cummulativeQuoteQty);
+  if (IsBinanceOrderClosed(result.status)) {
+    LogIfNotFullyMatched(exchangeName(), placeOrderInfo.orderId, result.status, placeOrderInfo.tradedAmounts());
     placeOrderInfo.setClosed();
   }
   return placeOrderInfo;
 }
 
-OrderInfo BinancePrivate::queryOrder(OrderIdView orderId, const TradeContext& tradeContext,
-                                     HttpRequestType requestType) {
-  const Market mk = tradeContext.market;
-  const CurrencyCode fromCurrencyCode = tradeContext.side == TradeSide::sell ? mk.base() : mk.quote();
-  const CurrencyCode toCurrencyCode = tradeContext.side == TradeSide::buy ? mk.base() : mk.quote();
-  const string assetsStr = mk.assetsPairStrUpper();
-  const std::string_view assets(assetsStr);
+OrderInfo BinancePrivate::cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) {
+  static constexpr bool kThrowIfError = false;
   const auto result = PrivateQuery<schema::binance::V3GetOrder>(
-      _httpClient, _apiKey, requestType, "/api/v3/order", _queryDelay, {{"symbol", assets}, {"orderId", orderId}});
-
-  bool isClosed = false;
-  bool queryClosedOrder = false;
-  if (result.status == "FILLED" || result.status == "CANCELED") {
-    isClosed = true;
-    queryClosedOrder = true;
-  } else if (result.status == "REJECTED" || result.status == "EXPIRED") {
-    log::error("{} rejected our order {} with status {}", _exchangePublic.name(), orderId, result.status);
-    isClosed = true;
+      _httpClient, _apiKey, HttpRequestType::kDelete, "/api/v3/order", _queryDelay,
+      HttpPostData{{"symbol", tradeContext.market.assetsPairStrUpper()}, {"orderId", orderId}}, kThrowIfError);
+  if (IsBinanceOrderClosed(result.status)) {
+    return computeOrderInfo(orderId, tradeContext, result);
   }
 
-  OrderInfo orderInfo{TradedAmounts(fromCurrencyCode, toCurrencyCode), isClosed};
+  // The cancel is rejected if the order has just been matched, so only its status tells us whether it is closed
+  log::warn("{} did not cancel order {}: {}", exchangeName(), orderId, result.msg.value_or(""));
+  return QueryCancelledOrderInfo(orderId, [&] { return queryOrderInfo(orderId, tradeContext); });
+}
 
-  if (queryClosedOrder) {
-    HttpPostData myTradesOpts{{"symbol", assets}};
-    if (result.time != 0) {
-      myTradesOpts.emplace_back("startTime", result.time - 100L);  // -100 just to be sure
-    }
-    const auto myTradesResult = PrivateQuery<schema::binance::V3MyTrades>(
-        _httpClient, _apiKey, HttpRequestType::kGet, "/api/v3/myTrades", _queryDelay, myTradesOpts);
-    const auto integralOrderId =
-        StringToIntegral<decltype(std::declval<decltype(myTradesResult)>()[0].orderId)>(orderId);
-    for (const auto& tradeDetails : myTradesResult) {
-      if (tradeDetails.orderId == integralOrderId) {
-        orderInfo.tradedAmounts += ParseTrades(mk, fromCurrencyCode, tradeDetails);
-      }
-    }
+OrderInfo BinancePrivate::queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) {
+  const auto result = PrivateQuery<schema::binance::V3GetOrder>(
+      _httpClient, _apiKey, HttpRequestType::kGet, "/api/v3/order", _queryDelay,
+      HttpPostData{{"symbol", tradeContext.market.assetsPairStrUpper()}, {"orderId", orderId}});
+  return computeOrderInfo(orderId, tradeContext, result);
+}
+
+OrderInfo BinancePrivate::computeOrderInfo(OrderIdView orderId, const TradeContext& tradeContext,
+                                           const schema::binance::V3GetOrder& order) {
+  OrderInfo orderInfo{TradedAmounts(tradeContext.fromCur(), tradeContext.toCur()), IsBinanceOrderClosed(order.status)};
+
+  // An opened, cancelled or expired order may be partially matched
+  if (order.executedQty != 0) {
+    const auto orderTrades = PrivateQuery<schema::binance::V3MyTrades>(
+        _httpClient, _apiKey, HttpRequestType::kGet, "/api/v3/myTrades", _queryDelay,
+        HttpPostData{{"symbol", tradeContext.market.assetsPairStrUpper()}, {"orderId", orderId}});
+    orderInfo.tradedAmounts =
+        ComputeBinanceTradedAmounts(tradeContext, orderTrades, order.executedQty, order.cummulativeQuoteQty);
+  }
+
+  if (orderInfo.isClosed) {
+    LogIfNotFullyMatched(exchangeName(), orderId, order.status, orderInfo.tradedAmounts);
   }
 
   return orderInfo;

@@ -111,6 +111,12 @@ Trading algorithms always receive an order book with at least one bid and one as
 
 Locate the `AbstractMarketTrader` class and derive it - you need to return a `TraderCommand` for each market order book and a list of last public trades that occurred at this specific point of time.
 
+An algorithm should not rely on its previous commands to know its position, because a command does not always lead to an order: it may be rejected by the exchange, or cancelled before any match. Use `marketTraderEngineState().lastOrderSide()` instead, which returns the side of the last order that is still opened or that has been matched, even partially.
+
+#### Simulated orders
+
+An order is immediately matched with the order book if its price allows it. Its remaining part stays opened, and is matched later **at its own price** when a new order book reaches it, with the maker fee. The whole volume available in the order book at this price is considered as matched, and the order books are not impacted by the simulated orders, so the results are optimistic for large amounts.
+
 #### Order books history
 
 If your algorithm uses past order books (`MarketDataView::pastMarketOrderBooks`), override `AbstractMarketTrader::historyDuration` to return the duration of history that it needs. By default, only the current order book is available.
@@ -192,7 +198,8 @@ With `"tradeMode": "real"`, the orders of the algorithm are placed on the `accou
 - The start amounts are the maximum amounts that the algorithm can trade (in addition to what it earns). They are reserved in the available balance of the accounts at the start, from the largest one to the smallest one. The command stops immediately with an error if they are not available, also when several markets share the same accounts.
 - An order is split between several accounts if none of them has enough available amount.
 - `maker` and `nibble` orders are limit orders, `taker` orders are market orders.
-- Matched amounts and fees are the ones returned by the exchange, at each turn.
+- Matched amounts and fees are the ones returned by the exchange, at each turn, also for the orders that are only partially matched. Fees paid with another currency than the ones of the market (`BNB` or `KCS` for instance) are not taken into account in the profit and loss.
+- Some exchanges only register the cancel request of an order: its final matched amounts are retrieved once the exchange confirms that the order is closed. If it is still opened after about 1.5 second, the order is considered as not cancelled.
 - If the query that places an order fails, the order may have been placed nevertheless. Its amount is then locked, and the order is searched among the recent orders of the account on this market, with the same side, a similar volume and price, and placed at the same time. Its amount is released if it is still not found after 10 seconds.
 - If the status of an order cannot be retrieved, it is considered as still opened, and queried again at the next turn.
 

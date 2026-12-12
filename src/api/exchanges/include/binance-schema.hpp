@@ -266,8 +266,13 @@ struct V3NewOrder {
   using trivially_relocatable = is_trivially_relocatable<string>::type;
 
   string status;
-  OrderId orderId = -1;
+  OrderId orderId{};
+  MonetaryAmount executedQty;
+  MonetaryAmount cummulativeQuoteQty;
   SmallVector<V3NewOrderFills, 1> fills;
+
+  std::optional<int> code;
+  std::optional<string> msg;
 };
 
 // https://binance-docs.github.io/apidocs/spot/en/#query-order-user_data
@@ -276,7 +281,11 @@ struct V3GetOrder {
   using trivially_relocatable = is_trivially_relocatable<string>::type;
 
   string status;
-  int64_t time;
+  MonetaryAmount executedQty;
+  MonetaryAmount cummulativeQuoteQty;
+
+  std::optional<int> code;
+  std::optional<string> msg;
 };
 
 // https://binance-docs.github.io/apidocs/spot/en/#account-trade-list-user_data

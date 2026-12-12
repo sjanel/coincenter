@@ -1,11 +1,13 @@
 #include "mean-reversion-trader.hpp"
 
+#include <cmath>
 #include <optional>
 #include <string_view>
 
 #include "abstract-market-trader.hpp"
 #include "basic-stats.hpp"
 #include "market-data-view.hpp"
+#include "market-trader-engine-state.hpp"
 #include "marketorderbook.hpp"
 #include "monetaryamount.hpp"
 #include "timedef.hpp"
@@ -57,17 +59,17 @@ TraderCommand MeanReversionMarketTrader::trade(const MarketDataView& marketDataV
 
   const double zScore = (optMid->toDouble() - movingAverage.toDouble()) / sigma;
 
-  if (zScore <= -_parameters.entryZ && _side != 1) {
-    // Price is cheap relative to its mean and we are not already heavy base: buy base with available quote.
-    _side = 1;
-    return TraderCommand::Place(TradeSide::buy, _parameters.intensityPercent, _parameters.priceStrategy);
+  if (std::abs(zScore) < _parameters.entryZ) {
+    return TraderCommand::Wait();
   }
-  if (zScore >= _parameters.entryZ && _side != -1) {
-    // Price is expensive relative to its mean and we are not already heavy quote: sell base for quote.
-    _side = -1;
-    return TraderCommand::Place(TradeSide::sell, _parameters.intensityPercent, _parameters.priceStrategy);
+
+  // Price is cheap relative to its mean: buy base with available quote. Otherwise it is expensive: sell base for quote.
+  const TradeSide side = zScore < 0 ? TradeSide::buy : TradeSide::sell;
+  if (marketTraderEngineState().lastOrderSide() == side) {
+    // We are already heavy base / heavy quote
+    return TraderCommand::Wait();
   }
-  return TraderCommand::Wait();
+  return TraderCommand::Place(side, _parameters.intensityPercent, _parameters.priceStrategy);
 }
 
 }  // namespace cct

@@ -13,7 +13,7 @@ MarketDataView::MarketDataView(const PublicTrade* pPublicTradesBeg, const Public
     : _pPublicTradesBeg(pPublicTradesBeg),
       _pPublicTradesEnd(pPublicTradesEnd),
       _pCurrentTradesBeg(pPublicTradesBeg),
-      _pCurrentTradesEnd(pPublicTradesEnd) {}
+      _pCurrentTradesEnd(pPublicTradesBeg) {}
 
 void MarketDataView::advance(std::span<const MarketOrderBook> orderBooks) {
   _orderBooks = orderBooks;

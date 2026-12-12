@@ -79,6 +79,57 @@ TEST_F(KucoinPrivateOrdersTest, OrderInfo) {
   EXPECT_EQ(orderInfo.tradedAmounts, TradedAmounts(MonetaryAmount("1500USDT"), MonetaryAmount("0.5ETH")));
 }
 
+// The fee is charged in quote currency, and is not included in 'dealFunds'
+TEST_F(KucoinPrivateOrdersTest, FeeIsAddedToSpentAmountOfBuy) {
+  setOverridenQueryResponses(
+      {{"/api/v1/orders/ID1",
+        R"({"code":"200000","data":{"size":"2","dealSize":"2","dealFunds":"6000","fee":"6","feeCurrency":"USDT","isActive":false}})"}});
+
+  const OrderInfo orderInfo = exchangePrivate.queryOrderInfo("ID1", tradeContext);
+
+  EXPECT_TRUE(orderInfo.isClosed);
+  EXPECT_EQ(orderInfo.tradedAmounts, TradedAmounts(MonetaryAmount("6006USDT"), MonetaryAmount("2ETH")));
+}
+
+TEST_F(KucoinPrivateOrdersTest, FeeIsDeducedFromReceivedAmountOfSell) {
+  setOverridenQueryResponses(
+      {{"/api/v1/orders/ID1",
+        R"({"code":"200000","data":{"size":"2","dealSize":"2","dealFunds":"6000","fee":"6","feeCurrency":"USDT","isActive":false}})"}});
+
+  const OrderInfo orderInfo = exchangePrivate.queryOrderInfo("ID1", TradeContext{tradeContext.market, TradeSide::sell});
+
+  EXPECT_EQ(orderInfo.tradedAmounts, TradedAmounts(MonetaryAmount("2ETH"), MonetaryAmount("5994USDT")));
+}
+
+TEST_F(KucoinPrivateOrdersTest, FeePaidWithAnotherCurrencyIsIgnored) {
+  setOverridenQueryResponses(
+      {{"/api/v1/orders/ID1",
+        R"({"code":"200000","data":{"size":"2","dealSize":"2","dealFunds":"6000","fee":"0.5","feeCurrency":"KCS","isActive":false}})"}});
+
+  EXPECT_EQ(exchangePrivate.queryOrderInfo("ID1", tradeContext).tradedAmounts,
+            TradedAmounts(MonetaryAmount("6000USDT"), MonetaryAmount("2ETH")));
+}
+
+// Kucoin only registers the cancel request. The path is the same for the cancel and the status.
+TEST_F(KucoinPrivateOrdersTest, CancelReturnsTheMatchedPart) {
+  setOverridenQueryResponses(
+      {{"/api/v1/orders/ID1",
+        R"({"code":"200000","data":{"size":"2","dealSize":"0.5","dealFunds":"1500","fee":"1.5","feeCurrency":"USDT","isActive":false}})"}});
+
+  const OrderInfo orderInfo = exchangePrivate.cancelOrder("ID1", tradeContext);
+
+  EXPECT_TRUE(orderInfo.isClosed);
+  EXPECT_EQ(orderInfo.tradedAmounts, TradedAmounts(MonetaryAmount("1501.5USDT"), MonetaryAmount("0.5ETH")));
+}
+
+TEST_F(KucoinPrivateOrdersTest, CancelThrowsIfOrderIsStillOpened) {
+  setOverridenQueryResponses(
+      {{"/api/v1/orders/ID1",
+        R"({"code":"200000","data":{"size":"2","dealSize":"0","dealFunds":"0","fee":"0","feeCurrency":"USDT","isActive":true}})"}});
+
+  EXPECT_THROW(exchangePrivate.cancelOrder("ID1", tradeContext), exception);
+}
+
 TEST_F(KucoinPrivateOrdersTest, FailedStatusQueryIsNotAClosedOrder) {
   setOverridenQueryResponses({{"/api/v1/orders/ID1", R"({"code":"429000","msg":"Too Many Requests"})"}});
 

@@ -671,8 +671,9 @@ void HuobiPrivate::cancelOrderProcess(OrderIdView id) {
 }
 
 OrderInfo HuobiPrivate::cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) {
+  // Huobi only acknowledges the request, the order is cancelled a bit later
   cancelOrderProcess(orderId);
-  return queryOrderInfo(orderId, tradeContext);
+  return QueryCancelledOrderInfo(orderId, [&] { return queryOrderInfo(orderId, tradeContext); });
 }
 
 OrderInfo HuobiPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext& tradeContext) {

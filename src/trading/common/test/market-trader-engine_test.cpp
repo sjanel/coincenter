@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -126,6 +127,118 @@ class MarketTraderEngineTest : public ::testing::Test {
   TimePoint time{Clock::now()};
   ScriptedMarketTrader* pMarketTrader{};
 };
+
+class MarketTraderEngineSimulatedOrdersTest : public MarketTraderEngineTest {
+ protected:
+  MarketTraderEngine engine{exchangeConfig, kMarket, MonetaryAmount("10SOL"), MonetaryAmount("1000EUR")};
+  const MarketTraderEngineState& state{engine.marketTraderEngineState()};
+};
+
+// No gain nor loss should come from the difference between the price of the order and the one of the new order book
+TEST_F(MarketTraderEngineSimulatedOrdersTest, OpenedBuyOrderIsMatchedAtItsOwnPrice) {
+  registerScript(engine, {TraderCommand::Place(TradeSide::buy, 100, PriceStrategy::maker)});
+
+  trade(engine, "100", "101");
+  trade(engine, "89", "90");
+
+  ASSERT_EQ(state.closedOrders().size(), 1U);
+  EXPECT_EQ(state.closedOrders().front().price(), MonetaryAmount("100EUR"));
+  EXPECT_EQ(state.availableBaseAmount(), MonetaryAmount("20SOL"));
+  EXPECT_EQ(state.availableQuoteAmount(), MonetaryAmount("0EUR"));
+}
+
+TEST_F(MarketTraderEngineSimulatedOrdersTest, OpenedSellOrderIsMatchedAtItsOwnPrice) {
+  registerScript(engine, {TraderCommand::Place(TradeSide::sell, 100, PriceStrategy::maker)});
+
+  trade(engine, "100", "101");
+  trade(engine, "111", "112");
+
+  ASSERT_EQ(state.closedOrders().size(), 1U);
+  EXPECT_EQ(state.closedOrders().front().price(), MonetaryAmount("101EUR"));
+  EXPECT_EQ(state.availableBaseAmount(), MonetaryAmount("0SOL"));
+  EXPECT_EQ(state.availableQuoteAmount(), MonetaryAmount("2010EUR"));
+}
+
+TEST_F(MarketTraderEngineSimulatedOrdersTest, ImmediatelyMatchedPartIsKeptAfterCancel) {
+  registerScript(engine,
+                 {TraderCommand::Place(TradeSide::sell, 100, PriceStrategy::nibble), TraderCommand::Cancel("1")});
+
+  trade(engine, "100", "101", MonetaryAmount("4SOL"));
+  ASSERT_EQ(state.openedOrders().size(), 1U);
+  EXPECT_EQ(state.openedOrders().front().matchedVolume(), MonetaryAmount("4SOL"));
+  EXPECT_EQ(state.openedOrders().front().remainingVolume(), MonetaryAmount("6SOL"));
+
+  trade(engine, "98", "99");
+
+  EXPECT_TRUE(state.openedOrders().empty());
+  ASSERT_EQ(state.closedOrders().size(), 1U);
+  EXPECT_EQ(state.closedOrders().front().id(), "1");
+  EXPECT_EQ(state.closedOrders().front().matchedVolume(), MonetaryAmount("4SOL"));
+  EXPECT_EQ(state.closedOrders().front().price(), MonetaryAmount("100EUR"));
+  EXPECT_EQ(state.availableBaseAmount(), MonetaryAmount("6SOL"));
+  EXPECT_EQ(state.availableQuoteAmount(), MonetaryAmount("1400EUR"));
+}
+
+TEST_F(MarketTraderEngineSimulatedOrdersTest, AllMatchedPartsAreInASingleClosedOrder) {
+  registerScript(engine, {TraderCommand::Place(TradeSide::buy, 100, PriceStrategy::nibble)});
+
+  trade(engine, "99", "100", MonetaryAmount("3SOL"));
+  ASSERT_EQ(state.openedOrders().size(), 1U);
+  trade(engine, "99", "100", MonetaryAmount("2SOL"));
+  ASSERT_EQ(state.openedOrders().size(), 1U);
+  trade(engine, "99", "100");
+
+  EXPECT_TRUE(state.openedOrders().empty());
+  ASSERT_EQ(state.closedOrders().size(), 1U);
+  EXPECT_EQ(state.closedOrders().front().matchedVolume(), MonetaryAmount("10SOL"));
+  EXPECT_EQ(state.closedOrders().front().price(), MonetaryAmount("100EUR"));
+  EXPECT_EQ(state.availableBaseAmount(), MonetaryAmount("20SOL"));
+  EXPECT_EQ(state.availableQuoteAmount(), MonetaryAmount("0EUR"));
+}
+
+// Market traders should see each trade once as a new one, and never the ones that are more recent than the order book
+TEST_F(MarketTraderEngineSimulatedOrdersTest, PublicTradesFollowTheOrderBooks) {
+  struct NbTrades {
+    bool operator==(const NbTrades&) const noexcept = default;
+
+    std::size_t current;
+    std::size_t past;
+  };
+
+  class TradesRecorderMarketTrader : public AbstractMarketTrader {
+   public:
+    TradesRecorderMarketTrader(const MarketTraderEngineState& marketTraderEngineState, vector<NbTrades>& nbTrades)
+        : AbstractMarketTrader("trades-recorder", marketTraderEngineState), _nbTrades(nbTrades) {}
+
+    TraderCommand trade(const MarketDataView& marketDataView) override {
+      _nbTrades.emplace_back(marketDataView.currentPublicTrades().size(), marketDataView.pastPublicTrades().size());
+      return TraderCommand::Wait();
+    }
+
+   private:
+    vector<NbTrades>& _nbTrades;
+  };
+
+  vector<NbTrades> nbTrades;
+  engine.registerMarketTrader(std::make_unique<TradesRecorderMarketTrader>(state, nbTrades));
+
+  MarketOrderBookLines lines;
+  lines.pushBid(kLargeVolume, MonetaryAmount("99EUR"));
+  lines.pushAsk(kLargeVolume, MonetaryAmount("100EUR"));
+
+  MarketOrderBookVector orderBooks;
+  for (const int minutes : {0, 10, 20, 30}) {
+    orderBooks.emplace_back(time + std::chrono::minutes(minutes), kMarket, lines);
+  }
+  PublicTradeVector trades;
+  for (const int minutes : {5, 6, 25, 35}) {
+    trades.emplace_back(TradeSide::buy, MonetaryAmount("1SOL"), MonetaryAmount("100EUR"),
+                        time + std::chrono::minutes(minutes));
+  }
+  engine.tradeRange(std::move(orderBooks), std::move(trades));
+
+  EXPECT_EQ(nbTrades, (vector<NbTrades>{{0, 0}, {2, 2}, {0, 2}, {1, 3}}));
+}
 
 class MarketTraderEngineStopTest : public MarketTraderEngineTest {
  protected:
@@ -343,6 +456,81 @@ TEST_F(MarketTraderEngineExecutorTest, UpdatePriceReplacesOnlyTheUnmatchedVolume
   EXPECT_EQ(state.openedOrders().front().originalVolume(), MonetaryAmount("6SOL"));
   ASSERT_EQ(state.closedOrders().size(), 1U);
   EXPECT_EQ(state.closedOrders().front().matchedVolume(), MonetaryAmount("4SOL"));
+}
+
+class MarketTraderEngineUpdateBuyPriceTest : public MarketTraderEngineExecutorTest {
+ protected:
+  // Places a buy order of 10 SOL @ 100 EUR, then updates its price. Its cancel returns the given traded amounts.
+  void updatePrice(std::string_view tradedFrom, std::string_view tradedTo) {
+    start({TraderCommand::Place(TradeSide::buy, 100), TraderCommand::UpdatePrice("1")});
+
+    pExecutor->placedInfo = MakeOrderInfo("0EUR", "0SOL", false);
+    pExecutor->queriedInfo = pExecutor->placedInfo;
+    pExecutor->cancelledInfo = MakeOrderInfo(tradedFrom, tradedTo, true);
+    trade(engine, "100", "101");
+    ASSERT_EQ(pExecutor->placedOrders.size(), 1U);
+    ASSERT_EQ(pExecutor->placedOrders.front().from, MonetaryAmount("1000EUR"));
+
+    // Quote amount is still available after the cancel, whatever the traded amounts
+    trade(engine, "102", "103");
+    EXPECT_EQ(pExecutor->nbCancels, 1);
+  }
+};
+
+// The fees should not be mistaken for an unmatched part
+TEST_F(MarketTraderEngineUpdateBuyPriceTest, NoNewOrderIfFullyMatchedWithFeeInBase) {
+  updatePrice("1000EUR", "9.975SOL");
+  EXPECT_EQ(pExecutor->placedOrders.size(), 1U);
+}
+
+TEST_F(MarketTraderEngineUpdateBuyPriceTest, NoNewOrderIfFullyMatchedWithFeeInQuote) {
+  updatePrice("1002.5EUR", "10SOL");
+  EXPECT_EQ(pExecutor->placedOrders.size(), 1U);
+}
+
+TEST_F(MarketTraderEngineUpdateBuyPriceTest, NoNewOrderIfFullyMatchedAtBetterPrice) {
+  exchangeConfig.tradeFees.taker = MonetaryAmount("0.25");
+  updatePrice("990EUR", "9.975SOL");
+  EXPECT_EQ(pExecutor->placedOrders.size(), 1U);
+}
+
+TEST_F(MarketTraderEngineUpdateBuyPriceTest, OnlyTheUnspentAmountIsPlacedAgain) {
+  updatePrice("400EUR", "3.99SOL");
+  ASSERT_EQ(pExecutor->placedOrders.size(), 2U);
+  EXPECT_EQ(pExecutor->placedOrders.back().from, MonetaryAmount("600EUR"));
+  EXPECT_EQ(pExecutor->placedOrders.back().price, MonetaryAmount("102EUR"));
+}
+
+TEST_F(MarketTraderEngineUpdateBuyPriceTest, UnmatchedOrderIsEntirelyPlacedAgain) {
+  updatePrice("0EUR", "0SOL");
+  ASSERT_EQ(pExecutor->placedOrders.size(), 2U);
+  EXPECT_EQ(pExecutor->placedOrders.back().from, MonetaryAmount("1000EUR"));
+}
+
+TEST_F(MarketTraderEngineExecutorTest, LastOrderSideIgnoresOrdersWithoutMatch) {
+  start({TraderCommand::Place(TradeSide::sell, 50), TraderCommand::Place(TradeSide::sell, 50),
+         TraderCommand::Place(TradeSide::buy, 50), TraderCommand::Cancel("3")});
+  EXPECT_FALSE(state.lastOrderSide().has_value());
+
+  // Rejected
+  pExecutor->placedInfo = MakeOrderInfo("0SOL", "0EUR", true);
+  trade(engine, "100", "101");
+  EXPECT_FALSE(state.lastOrderSide().has_value());
+
+  // Immediately matched
+  pExecutor->placedInfo = MakeOrderInfo("5SOL", "505EUR", true);
+  trade(engine, "100", "101");
+  EXPECT_EQ(state.lastOrderSide(), TradeSide::sell);
+
+  // Opened, then cancelled
+  pExecutor->placedInfo = MakeOrderInfo("0EUR", "0SOL", false);
+  trade(engine, "100", "101");
+  EXPECT_EQ(state.lastOrderSide(), TradeSide::buy);
+
+  pExecutor->queriedInfo = pExecutor->placedInfo;
+  pExecutor->cancelledInfo = MakeOrderInfo("0EUR", "0SOL", true);
+  trade(engine, "100", "101");
+  EXPECT_EQ(state.lastOrderSide(), TradeSide::sell);
 }
 
 // Otherwise the same amount could be traded twice

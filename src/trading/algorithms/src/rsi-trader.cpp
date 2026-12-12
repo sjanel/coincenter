@@ -5,6 +5,7 @@
 #include "abstract-market-trader.hpp"
 #include "basic-stats.hpp"
 #include "market-data-view.hpp"
+#include "market-trader-engine-state.hpp"
 #include "marketorderbook.hpp"
 #include "timedef.hpp"
 #include "trader-command.hpp"
@@ -42,17 +43,18 @@ TraderCommand RsiMarketTrader::trade(const MarketDataView& marketDataView) {
     return TraderCommand::Wait();
   }
 
-  if (rsi <= _parameters.oversold && _side != 1) {
-    // Oversold: buy base with available quote.
-    _side = 1;
-    return TraderCommand::Place(TradeSide::buy, _parameters.intensityPercent, _parameters.priceStrategy);
+  const bool isOversold = rsi <= _parameters.oversold;
+  if (!isOversold && rsi < _parameters.overbought) {
+    return TraderCommand::Wait();
   }
-  if (rsi >= _parameters.overbought && _side != -1) {
-    // Overbought: sell base for quote.
-    _side = -1;
-    return TraderCommand::Place(TradeSide::sell, _parameters.intensityPercent, _parameters.priceStrategy);
+
+  // Oversold: buy base with available quote. Overbought: sell base for quote.
+  const TradeSide side = isOversold ? TradeSide::buy : TradeSide::sell;
+  if (marketTraderEngineState().lastOrderSide() == side) {
+    // We are already heavy base / heavy quote
+    return TraderCommand::Wait();
   }
-  return TraderCommand::Wait();
+  return TraderCommand::Place(side, _parameters.intensityPercent, _parameters.priceStrategy);
 }
 
 }  // namespace cct

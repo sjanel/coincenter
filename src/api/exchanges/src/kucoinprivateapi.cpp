@@ -587,8 +587,9 @@ PlaceOrderInfo KucoinPrivate::placeOrder(MonetaryAmount from, MonetaryAmount vol
 }
 
 OrderInfo KucoinPrivate::cancelOrder(OrderIdView orderId, const TradeContext& tradeContext) {
+  // Kucoin only acknowledges the request, the order is cancelled a bit later
   cancelOrderProcess(orderId);
-  return queryOrderInfo(orderId, tradeContext);
+  return QueryCancelledOrderInfo(orderId, [&] { return queryOrderInfo(orderId, tradeContext); });
 }
 
 void KucoinPrivate::cancelOrderProcess(OrderIdView orderId) {
@@ -605,23 +606,23 @@ OrderInfo KucoinPrivate::queryOrderInfo(OrderIdView orderId, const TradeContext&
                                                         HttpPostData(), TooManyFailuresPolicy::kThrowException)
                   .data;
 
-  MonetaryAmount size(data.size, mk.base());
-  MonetaryAmount matchedSize(data.dealSize, mk.base());
+  const MonetaryAmount matchedSize(data.dealSize, mk.base());
+  const MonetaryAmount dealFunds(data.dealFunds, mk.quote());
 
-  // Fee is already deduced from the matched amount
-  MonetaryAmount fromAmount;
-  MonetaryAmount toAmount;
-  MonetaryAmount dealFunds(data.dealFunds, mk.quote());
-  if (fromCurrencyCode == mk.base()) {
-    // sell
-    fromAmount = matchedSize;
-    toAmount = dealFunds;
-  } else {
-    // buy
-    fromAmount = dealFunds;
-    toAmount = matchedSize;
+  TradedAmounts tradedAmounts = fromCurrencyCode == mk.base() ? TradedAmounts(matchedSize, dealFunds)   // sell
+                                                              : TradedAmounts(dealFunds, matchedSize);  // buy
+
+  // Matched amounts are gross. The fee is charged in quote currency: in addition to the spent amount for a buy, and
+  // deduced from the received amount for a sell.
+  const MonetaryAmount fee(data.fee, data.feeCurrency);
+  if (data.feeCurrency == tradedAmounts.from.currencyCode()) {
+    tradedAmounts.from += fee;
+  } else if (data.feeCurrency == tradedAmounts.to.currencyCode()) {
+    tradedAmounts.to -= fee;
+  } else if (fee != 0) {
+    log::debug("Fee {} is outside {}, do not count it in this trade", fee, mk);
   }
-  return OrderInfo(TradedAmounts(fromAmount, toAmount), !data.isActive);
+  return OrderInfo(tradedAmounts, !data.isActive);
 }
 
 InitiatedWithdrawInfo KucoinPrivate::launchWithdraw(MonetaryAmount grossAmount, Wallet&& destinationWallet) {

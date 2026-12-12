@@ -25,6 +25,7 @@
 #include "public-trade-vector.hpp"
 #include "timedef.hpp"
 #include "trade-range-stats.hpp"
+#include "tradedamounts.hpp"
 #include "tradeinfo.hpp"
 #include "trader-command.hpp"
 #include "tradeside.hpp"
@@ -113,6 +114,10 @@ class MarketTraderEngine {
 
   /// Returns the volume that has not been matched, 0 if the order could not be cancelled.
   MonetaryAmount cancelOrder(int32_t orderId);
+
+  /// Returns the volume of a real order that has not been matched, from its final traded amounts.
+  [[nodiscard]] MonetaryAmount computeUnmatchedVolume(const OpenedOrder& order,
+                                                      const TradedAmounts& tradedAmounts) const;
 
   void cancelAllOrders();
 
