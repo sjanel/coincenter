@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <unordered_map>
 
 #include "auto-trade-config.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_smallvector.hpp"
 #include "cct_vector.hpp"
 #include "exchange-name-enum.hpp"
@@ -20,8 +20,7 @@ class CoincenterInfo;
 
 class AutoTradeProcessor {
  public:
-  using ArrayOfMarketTraderEnginesPerMarketMap =
-      std::array<std::unordered_map<Market, MarketTraderEngine>, kNbSupportedExchanges>;
+  using ArrayOfMarketTraderEnginesPerMarketMap = std::array<HashMap<Market, MarketTraderEngine>, kNbSupportedExchanges>;
 
   explicit AutoTradeProcessor(const AutoTradeOptions& autoTradeOptions);
 

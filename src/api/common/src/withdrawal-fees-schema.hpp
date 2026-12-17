@@ -2,8 +2,8 @@
 
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
 
+#include "cct_hashmap.hpp"
 #include "cct_string.hpp"
 #include "cct_vector.hpp"
 #include "currencycode.hpp"
@@ -19,10 +19,10 @@ struct WithdrawInfoFileItemAsset {
 
 struct WithdrawInfoFileItem {
   int64_t timeepoch;
-  std::unordered_map<CurrencyCode, WithdrawInfoFileItemAsset> assets;
+  HashMap<CurrencyCode, WithdrawInfoFileItemAsset> assets;
 };
 
-using WithdrawInfoFile = std::unordered_map<ExchangeNameEnum, WithdrawInfoFileItem>;
+using WithdrawInfoFile = HashMap<ExchangeNameEnum, WithdrawInfoFileItem>;
 
 struct BithumbWithdrawalNetwork {
   std::optional<string> withdraw_fee_quantity;

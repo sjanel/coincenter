@@ -1,9 +1,8 @@
 #pragma once
 
-#include <unordered_map>
-#include <unordered_set>
-
 #include "abstract-order-executor.hpp"
+#include "cct_hashmap.hpp"
+#include "cct_hashset.hpp"
 #include "cct_smallvector.hpp"
 #include "cct_vector.hpp"
 #include "exchange-names.hpp"
@@ -59,7 +58,7 @@ class AccountsOrderExecutor : public AbstractOrderExecutor {
   };
 
   using AccountOrderVector = vector<AccountOrder>;
-  using AccountOrderVectorMap = std::unordered_map<OrderId, AccountOrderVector>;
+  using AccountOrderVectorMap = HashMap<OrderId, AccountOrderVector>;
 
   AccountOrder placeAccountOrder(AccountVector::size_type accountPos, TradeSide tradeSide, MonetaryAmount from,
                                  MonetaryAmount price, PriceStrategy priceStrategy);
@@ -80,7 +79,7 @@ class AccountsOrderExecutor : public AbstractOrderExecutor {
 
   AccountVector _accounts;
   AccountOrderVectorMap _openedOrders;
-  std::unordered_set<OrderId> _exchangeOrderIds;  // all orders placed by this object
+  HashSet<OrderId> _exchangeOrderIds;  // all orders placed by this object
   Duration _unknownOrderDelay;
   Market _market;
 };

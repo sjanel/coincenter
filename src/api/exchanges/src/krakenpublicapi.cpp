@@ -5,12 +5,12 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "apiquerytypeenum.hpp"
 #include "cachedresult.hpp"
 #include "cct_exception.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_log.hpp"
 #include "cct_string.hpp"
 #include "coincenterinfo.hpp"
@@ -216,7 +216,7 @@ MarketOrderBookMap KrakenPublic::AllOrderBooksFunc::operator()(int depth) {
   const CurrencyExchangeFlatSet& krakenCurrencies = _tradableCurrenciesCache.get();
   const auto& [markets, marketInfoMap] = _marketsCache.get();
 
-  using KrakenAssetPairToStdMarketMap = std::unordered_map<string, Market>;
+  using KrakenAssetPairToStdMarketMap = HashMap<string, Market>;
   KrakenAssetPairToStdMarketMap krakenAssetPairToStdMarketMap;
   krakenAssetPairToStdMarketMap.reserve(markets.size());
 

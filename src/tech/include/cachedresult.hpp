@@ -4,12 +4,12 @@
 #include <memory>
 #include <tuple>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 #include "cachedresultvault.hpp"
 #include "cct_fixedcapacityvector.hpp"
 #include "cct_hash.hpp"
+#include "cct_hashmap.hpp"
 #include "timedef.hpp"
 
 namespace cct {
@@ -152,7 +152,7 @@ class CachedResultWithArgs : public CachedResultBase<typename ClockT::duration> 
   }
 
   T _func;
-  std::unordered_map<TKey, Value, HashTuple> _data;
+  HashMap<TKey, Value, HashTuple> _data;
 };
 
 /// Optimization when there is no key.
@@ -243,8 +243,8 @@ using CachedResultImpl = std::conditional_t<sizeof...(FuncTArgs) == 0, CachedRes
 /// The underlying implementation differs according to FuncTArgs:
 ///  - if number of FuncTArgs is zero: data is stored inline. Returned pointers / references from get() / retrieve()
 ///    methods are never invalidated.
-///  - otherwise, data is stored in an unordered_map. Returned pointers / references from get() / retrieve() are
-///    invalidated by get() calls.
+///  - otherwise, data is stored in a hash map. Returned pointers / references from get() / retrieve() are
+///    invalidated by get() and set() calls.
 /// In all cases, CachedResult is not moveable nor copyable, because it would require complex logic for
 /// CachedResultVault registers based on addresses of objects.
 template <class F, class... FuncTArgs>

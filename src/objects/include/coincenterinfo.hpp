@@ -5,9 +5,9 @@
 #include <map>
 #include <memory>
 #include <string_view>
-#include <unordered_map>
 
 #include "apioutputtype.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_string.hpp"
 #include "currencycode.hpp"
 #include "exchange-config.hpp"
@@ -25,9 +25,9 @@ class AbstractMetricGateway;
 
 class CoincenterInfo {
  public:
-  using CurrencyEquivalentAcronymMap = std::unordered_map<CurrencyCode, CurrencyCode>;
+  using CurrencyEquivalentAcronymMap = FlatHashMap<CurrencyCode, CurrencyCode>;
   using CurrencyPrefixAcronymMap = std::map<string, string, std::less<>>;
-  using StableCoinsMap = std::unordered_map<CurrencyCode, CurrencyCode>;
+  using StableCoinsMap = FlatHashMap<CurrencyCode, CurrencyCode>;
 
   explicit CoincenterInfo(settings::RunMode runMode, const LoadConfiguration& loadConfiguration = LoadConfiguration(),
                           schema::GeneralConfig&& generalConfig = schema::GeneralConfig(),

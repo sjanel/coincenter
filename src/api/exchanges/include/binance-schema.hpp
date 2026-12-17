@@ -2,8 +2,8 @@
 
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
 
+#include "cct_hashmap.hpp"
 #include "cct_smallvector.hpp"
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
@@ -230,7 +230,7 @@ struct V1AssetDetail {
   bool withdrawStatus;
 };
 
-using V1AssetDetailMap = std::unordered_map<string, V1AssetDetail>;
+using V1AssetDetailMap = HashMap<string, V1AssetDetail>;
 
 // https://binance-docs.github.io/apidocs/spot/en/#dust-transfer-user_data
 

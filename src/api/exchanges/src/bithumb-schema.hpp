@@ -2,9 +2,9 @@
 
 #include <cstdint>
 #include <glaze/glaze.hpp>  // IWYU pragma: export
-#include <unordered_map>
 #include <variant>
 
+#include "cct_hashmap.hpp"
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
 #include "cct_vector.hpp"
@@ -34,7 +34,7 @@ struct V1AssetStatus {
     int deposit_status;
   };
 
-  std::unordered_map<CurrencyCode, CurrencyData> data;
+  HashMap<CurrencyCode, CurrencyData> data;
 
   string status;
 };
@@ -81,7 +81,7 @@ struct SingleOrderbook {
 struct MultiOrderbook {
   using Obj = std::variant<string, OrderbookData>;
 
-  std::unordered_map<string, Obj> data;
+  HashMap<string, Obj> data;
   string status;
 };
 
@@ -125,7 +125,7 @@ struct InfoBalance {
   string status;
   string message;
 
-  using Data = std::unordered_map<string, MonetaryAmount>;
+  using Data = HashMap<string, MonetaryAmount>;
 
   Data data;
 };

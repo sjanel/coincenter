@@ -2,10 +2,10 @@
 
 #include <optional>
 #include <string_view>
-#include <unordered_map>
 
 #include "binance-schema.hpp"
 #include "cachedresult.hpp"
+#include "cct_hashmap.hpp"
 #include "currencycode.hpp"
 #include "currencyexchange.hpp"
 #include "currencyexchangeflatset.hpp"
@@ -81,7 +81,7 @@ class BinancePublic : public ExchangePublic {
   };
 
   struct ExchangeInfoFunc {
-    using ExchangeInfoDataByMarket = std::unordered_map<Market, schema::binance::V3ExchangeInfo::Symbol>;
+    using ExchangeInfoDataByMarket = HashMap<Market, schema::binance::V3ExchangeInfo::Symbol>;
 
     ExchangeInfoDataByMarket operator()();
 

@@ -99,7 +99,7 @@ include(FetchContent)
 
 set(fetchContentPackagesToMakeAvailable "")
 
-find_package(amc CONFIG)
+find_package(amc 2.9.0 CONFIG)
 if(amc_FOUND)
   set(LINK_AMC FALSE)
 else()
@@ -107,8 +107,8 @@ else()
 
   FetchContent_Declare(
     amadeusamc
-    URL https://github.com/AmadeusITGroup/amc/archive/refs/tags/v2.8.1.tar.gz
-    URL_HASH SHA256=1c0adc6a5deaf07853d16601b6db6cc662188a071c22f08e6de04e1bea6f3830
+    URL https://github.com/AmadeusITGroup/amc/archive/refs/tags/v2.9.0.tar.gz
+    URL_HASH SHA256=597c7eedf60d08bd3f5be50d6748517667943f160d9d01a1ce51e63e60b8764f
     OVERRIDE_FIND_PACKAGE
     SYSTEM
   )

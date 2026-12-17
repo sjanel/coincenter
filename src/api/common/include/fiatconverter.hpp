@@ -2,12 +2,12 @@
 
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 #include <utility>
 
 #include "cache-file-updator-interface.hpp"
 #include "cct_fixedcapacityvector.hpp"
 #include "cct_flatset.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
 #include "cct_vector.hpp"
@@ -91,7 +91,7 @@ class FiatConverter : public CacheFileUpdatorInterface {
 
   void refreshLastUpdatedTime(Market market);
 
-  using PricesMap = std::unordered_map<Market, PriceTimedValue>;
+  using PricesMap = HashMap<Market, PriceTimedValue>;
 
   // For the algorithm computing rates
   struct Node {

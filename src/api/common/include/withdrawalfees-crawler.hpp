@@ -1,12 +1,12 @@
 #pragma once
 
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "cache-file-updator-interface.hpp"
 #include "cachedresult.hpp"
 #include "cachedresultvault.hpp"
+#include "cct_hashmap.hpp"
 #include "currencycode.hpp"
 #include "exchange-name-enum.hpp"
 #include "httpclient.hpp"
@@ -29,7 +29,7 @@ class WithdrawalFeesCrawler : public CacheFileUpdatorInterface {
   WithdrawalFeesCrawler(const CoincenterInfo& coincenterInfo, Duration minDurationBetweenQueries,
                         CachedResultVault& cachedResultVault);
 
-  using WithdrawalMinMap = std::unordered_map<CurrencyCode, MonetaryAmount>;
+  using WithdrawalMinMap = HashMap<CurrencyCode, MonetaryAmount>;
   using WithdrawalInfoMaps = std::pair<MonetaryAmountByCurrencySet, WithdrawalMinMap>;
 
   const WithdrawalInfoMaps& get(ExchangeNameEnum exchangeNameEnum) {

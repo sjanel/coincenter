@@ -2,9 +2,9 @@
 
 #include <array>
 #include <cstdint>
-#include <unordered_map>
 #include <variant>
 
+#include "cct_hashmap.hpp"
 #include "cct_smallvector.hpp"
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
@@ -39,7 +39,7 @@ struct Assets {
     string altname;
   };
 
-  std::unordered_map<string, Result> result;
+  HashMap<string, Result> result;
 };
 
 // https://docs.kraken.com/api/docs/rest-api/get-tradable-asset-pairs
@@ -55,7 +55,7 @@ struct AssetPairs {
     int8_t pair_decimals;
   };
 
-  std::unordered_map<string, Result> result;
+  HashMap<string, Result> result;
 };
 
 // https://docs.kraken.com/api/docs/rest-api/get-ticker-information
@@ -72,7 +72,7 @@ struct Ticker {
     std::array<MonetaryAmount, 2> v;
   };
 
-  std::unordered_map<string, Result> result;
+  HashMap<string, Result> result;
 };
 
 // https://docs.kraken.com/api/docs/rest-api/get-order-book
@@ -88,7 +88,7 @@ struct Depth {
     vector<Data> bids;
   };
 
-  std::unordered_map<string, Result> result;
+  HashMap<string, Result> result;
 };
 
 // https://docs.kraken.com/api/docs/rest-api/get-recent-trades
@@ -99,7 +99,7 @@ struct Trades {
 
   vector<string> error;
 
-  std::unordered_map<string, std::variant<Data, string>> result;
+  HashMap<string, std::variant<Data, string>> result;
 };
 
 // PRIVATE
@@ -109,7 +109,7 @@ struct Trades {
 struct PrivateBalance {
   vector<string> error;
 
-  std::unordered_map<string, MonetaryAmount> result;
+  HashMap<string, MonetaryAmount> result;
 };
 
 // https://docs.kraken.com/api/docs/rest-api/get-deposit-methods
@@ -181,7 +181,7 @@ struct OpenedOrClosedOrders {
       std::size_t operator()(const string& str) const { return hash_type{}(str); }
     };
 
-    using OrdersInfoMap = std::unordered_map<string, OpenedOrClosedOrder, string_hash, std::equal_to<>>;
+    using OrdersInfoMap = HashMap<string, OpenedOrClosedOrder, string_hash, std::equal_to<>>;
 
     OrdersInfoMap open;
     OrdersInfoMap closed;

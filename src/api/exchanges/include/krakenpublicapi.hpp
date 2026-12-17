@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "cachedresult.hpp"
+#include "cct_hashmap.hpp"
 #include "exchange-asset-config.hpp"
 #include "exchangepublicapi.hpp"
 #include "exchangepublicapitypes.hpp"
@@ -80,7 +81,7 @@ class KrakenPublic : public ExchangePublic {
       MonetaryAmount minVolumeOrder;
     };
 
-    using MarketInfoMap = std::unordered_map<Market, MarketInfo>;
+    using MarketInfoMap = HashMap<Market, MarketInfo>;
 
     std::pair<MarketSet, MarketInfoMap> operator()();
 

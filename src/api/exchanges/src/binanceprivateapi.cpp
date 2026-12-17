@@ -11,7 +11,6 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 #include "apikey.hpp"
@@ -25,6 +24,7 @@
 #include "binancepublicapi.hpp"
 #include "cachedresult.hpp"
 #include "cct_exception.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_json.hpp"
 #include "cct_log.hpp"
 #include "cct_smallvector.hpp"
@@ -466,7 +466,7 @@ int BinancePrivate::cancelOpenedOrders(const OrdersConstraints& openedOrdersCons
 
   OpenedOrderVector openedOrders = queryOpenedOrders(openedOrdersConstraints);
 
-  using OrdersByMarketMap = std::unordered_map<Market, SmallVector<OpenedOrder, 3>>;
+  using OrdersByMarketMap = HashMap<Market, SmallVector<OpenedOrder, 3>>;
   OrdersByMarketMap ordersByMarketMap;
   std::for_each(std::make_move_iterator(openedOrders.begin()), std::make_move_iterator(openedOrders.end()),
                 [&ordersByMarketMap](OpenedOrder&& order) {

@@ -383,7 +383,7 @@ struct fmt::formatter<cct::CurrencyCode> {
 };
 #endif
 
-// Specialize std::hash<CurrencyCode> for easy usage of CurrencyCode as unordered_map key
+// Specialize std::hash<CurrencyCode> for easy usage of CurrencyCode as hash map key
 namespace std {
 template <>
 struct hash<::cct::CurrencyCode> {

@@ -5,9 +5,9 @@
 
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 
 #include "abstractmetricgateway.hpp"
+#include "cct_hashmap.hpp"
 #include "timedef.hpp"
 
 /// Registry to collect stats
@@ -40,7 +40,7 @@ class PrometheusMetricGateway : public AbstractMetricGateway {
 
   Gateway _gateway;
   std::shared_ptr<Registry> _registry;
-  std::unordered_map<MetricKey, void*> _familiesMap;
+  HashMap<MetricKey, void*> _familiesMap;
   std::mutex _familiesMapMutex;
   TimePoint _lastFlushedTime;
   int _checkFlushCounter{};  // To decrease number of times flush check is done
