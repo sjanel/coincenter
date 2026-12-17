@@ -2,10 +2,10 @@
 
 #include <optional>
 #include <string_view>
-#include <unordered_map>
 
 #include "cachedresult.hpp"
 #include "cct_flatset.hpp"
+#include "cct_hashmap.hpp"
 #include "currencycode.hpp"
 #include "exchange-asset-config.hpp"
 #include "exchangepublicapi.hpp"
@@ -107,7 +107,7 @@ class KucoinPublic : public ExchangePublic {
       CurrencyCode feeCurrency;
     };
 
-    using MarketInfoMap = std::unordered_map<Market, MarketInfo>;
+    using MarketInfoMap = HashMap<Market, MarketInfo>;
 
     std::pair<MarketSet, MarketInfoMap> operator()();
 

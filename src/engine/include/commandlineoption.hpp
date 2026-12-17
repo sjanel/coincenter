@@ -120,7 +120,7 @@ constexpr bool CommandLineOption::matches(std::string_view optName) const {
 
 }  // namespace cct
 
-// Specialize std::hash<CommandLineOption> for easy usage of CommandLineOption as unordered_map key
+// Specialize std::hash<CommandLineOption> for easy usage of CommandLineOption as hash map key
 namespace std {
 template <>
 struct hash<cct::CommandHeader> {

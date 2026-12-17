@@ -124,6 +124,26 @@ TEST_F(CachedResultTest, RetrieveFromCache) {
   EXPECT_EQ(ts, SteadyClock::time_point{});
 }
 
+TEST_F(CachedResultTest, PeriodicFlushRemovesExpiredValues) {
+  static constexpr int kNbExpiredKeys = 100;
+  // A flush is made every 20000 calls to get or set
+  static constexpr int kNbCallsTriggeringFlush = 20000;
+
+  for (int key = 0; key < kNbExpiredKeys; ++key) {
+    cachedResult.get(key, 0);
+  }
+  std::this_thread::sleep_for(kCacheExpireTime);
+
+  for (int callPos = 0; callPos < kNbCallsTriggeringFlush; ++callPos) {
+    cachedResult.get(-1, 0);
+  }
+
+  for (int key = 0; key < kNbExpiredKeys; ++key) {
+    EXPECT_EQ(cachedResult.retrieve(key, 0).first, nullptr);
+  }
+  EXPECT_NE(cachedResult.retrieve(-1, 0).first, nullptr);
+}
+
 class CachedResultTestZeroRefreshTime : public ::testing::Test {
  protected:
   using CachedResType = CachedResultSteadyClock<Incr, int, int>;
@@ -154,6 +174,23 @@ TEST_F(CachedResultTestMaxRefreshTime, GetCache) {
   EXPECT_EQ(cachedResult.get(3, 4), 7);
   std::this_thread::sleep_for(kCacheExpireTime);
   EXPECT_EQ(cachedResult.get(3, 4), 7);
+}
+
+TEST_F(CachedResultTestMaxRefreshTime, ManyKeysKeepTheirValues) {
+  // Enough keys to make the underlying hash map grow several times
+  static constexpr int kNbKeys = 1000;
+
+  // Incr adds 'key + 1' to its counter at each computation: 1 + 2 + ... + (key + 1)
+  const auto expectedValue = [](int key) { return ((key + 1) * (key + 2)) / 2; };
+
+  for (int key = 0; key < kNbKeys; ++key) {
+    EXPECT_EQ(cachedResult.get(key, 1), expectedValue(key));
+  }
+
+  // Values are cached, they should not be computed again
+  for (int key = 0; key < kNbKeys; ++key) {
+    EXPECT_EQ(cachedResult.get(key, 1), expectedValue(key));
+  }
 }
 
 }  // namespace cct

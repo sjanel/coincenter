@@ -3,18 +3,18 @@
 #include <gtest/gtest.h>
 
 #include <map>
-#include <unordered_map>
 
+#include "cct_hashmap.hpp"
 #include "cct_json.hpp"
 #include "cct_string.hpp"
 
 namespace cct::schema {
 
-using UnorderedMap = std::unordered_map<SizeBytes, bool>;
+using HashMapType = HashMap<SizeBytes, bool>;
 using Map = std::map<SizeBytes, bool>;
 
 TEST(SizeBytesSchemaTest, FromJsonKey) {
-  UnorderedMap map;
+  HashMapType map;
 
   // NOLINTNEXTLINE(readability-implicit-bool-conversion)
   auto ec = json::read<json::opts_ex{{}, /*raw_string*/ true}>(map, R"({"11Ki772":true,"9Mi424Ki200":false})");

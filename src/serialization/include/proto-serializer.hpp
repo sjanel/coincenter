@@ -10,10 +10,10 @@
 #include <fstream>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 #include "cct_exception.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_log.hpp"
 #include "cct_vector.hpp"
 #include "durationstring.hpp"
@@ -269,7 +269,7 @@ class ProtobufObjectsSerializer {
     path /= DayOfMonthStr(static_cast<unsigned int>(ymd.day()));
   }
 
-  using MarketDataMap = std::unordered_map<Market, MarketData>;
+  using MarketDataMap = HashMap<Market, MarketData>;
 
   MarketDataMap _marketDataMap;
   std::filesystem::path _subPath;

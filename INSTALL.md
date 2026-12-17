@@ -148,6 +148,8 @@ If you are building frequently `coincenter` you can install them to speed up its
 | [prometheus-cpp](https://github.com/jupp0r/prometheus-cpp.git) | Prometheus Client Library for Modern C++                             | MIT                  |
 | [aeronet](https://github.com/sjanel/aeronet)                   | HTTP client (and server) and JWT/JWS support (maintained by me)      | MIT                  |
 
+An installed `amc` is only used from version 2.9.0, which brings its hash maps; an older one is ignored and the sources are fetched.
+
 ### With cmake
 
 This project can be easily built with [cmake](https://cmake.org/).

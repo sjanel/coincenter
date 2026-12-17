@@ -10,7 +10,6 @@
 #include <optional>
 #include <ranges>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "apiquerytypeenum.hpp"
@@ -18,6 +17,7 @@
 #include "binance-schema.hpp"
 #include "cachedresult.hpp"
 #include "cct_exception.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_log.hpp"
 #include "cct_string.hpp"
 #include "coincenterinfo.hpp"
@@ -344,7 +344,7 @@ MarketOrderBookMap BinancePublic::AllOrderBooksFunc::operator()(int depth) {
   MarketOrderBookMap ret;
   const MarketSet& markets = _marketsCache.get();
   auto result = PublicQuery<schema::binance::V3TickerBookTicker>(_commonInfo._httpClient, "/api/v3/ticker/bookTicker");
-  using BinanceAssetPairToStdMarketMap = std::unordered_map<string, Market>;
+  using BinanceAssetPairToStdMarketMap = HashMap<string, Market>;
   BinanceAssetPairToStdMarketMap binanceAssetPairToStdMarketMap;
   binanceAssetPairToStdMarketMap.reserve(markets.size());
   for (Market mk : markets) {

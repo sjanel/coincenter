@@ -9,9 +9,9 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 
 #include "cct_cctype.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_invalid_argument_exception.hpp"
 #include "cct_vector.hpp"
 #include "commandlineoption.hpp"
@@ -288,7 +288,7 @@ class CommandLineOptionsParser {
   }
 
   vector<CommandLineOptionWithValue> _opts;
-  std::unordered_map<CommandLineOption, CallbackType> _callbacks;
+  HashMap<CommandLineOption, CallbackType> _callbacks;
 };
 
 }  // namespace cct

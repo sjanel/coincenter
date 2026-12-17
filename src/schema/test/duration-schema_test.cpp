@@ -4,18 +4,18 @@
 
 #include <chrono>
 #include <map>
-#include <unordered_map>
 
+#include "cct_hashmap.hpp"
 #include "cct_json.hpp"
 #include "cct_string.hpp"
 
 namespace cct::schema {
 
-using UnorderedMap = std::unordered_map<Duration, bool>;
+using HashMapType = HashMap<Duration, bool>;
 using Map = std::map<Duration, bool>;
 
 TEST(DurationSchemaTest, FromJsonKey) {
-  UnorderedMap map;
+  HashMapType map;
 
   // NOLINTNEXTLINE(readability-implicit-bool-conversion)
   auto ec = json::read<json::opts_ex{{}, /*raw_string*/ true}>(map, R"({"2w56h":true,"1009s17ms":false})");

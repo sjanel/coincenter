@@ -9,11 +9,11 @@
 #include <optional>
 #include <ranges>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "apiquerytypeenum.hpp"
 #include "cachedresult.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_log.hpp"
 #include "cct_string.hpp"
 #include "coincenterinfo.hpp"
@@ -339,7 +339,7 @@ std::optional<MonetaryAmount> HuobiPublic::queryWithdrawalFee(CurrencyCode curre
 MarketOrderBookMap HuobiPublic::AllOrderBooksFunc::operator()(int depth) {
   MarketOrderBookMap ret;
   const auto& [markets, marketInfoMap] = _marketsCache.get();
-  using HuobiAssetPairToStdMarketMap = std::unordered_map<string, Market>;
+  using HuobiAssetPairToStdMarketMap = HashMap<string, Market>;
   HuobiAssetPairToStdMarketMap huobiAssetPairToStdMarketMap;
   huobiAssetPairToStdMarketMap.reserve(markets.size());
   for (Market mk : markets) {

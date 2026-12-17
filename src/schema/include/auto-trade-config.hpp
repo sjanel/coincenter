@@ -3,11 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 
 #include "cct_fixedcapacityvector.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_smallvector.hpp"
 #include "cct_string.hpp"
 #include "cct_type_traits.hpp"
@@ -92,7 +92,7 @@ struct AutoTradeMarketConfig {
   TradeMode tradeMode{TradeMode::simulation};
 };
 
-using AutoTradeExchangeConfig = std::unordered_map<Market, AutoTradeMarketConfig>;
+using AutoTradeExchangeConfig = HashMap<Market, AutoTradeMarketConfig>;
 
 using AutoTradeConfig =
     FixedCapacityVector<std::pair<ExchangeNameEnum, AutoTradeExchangeConfig>, kNbSupportedExchanges>;

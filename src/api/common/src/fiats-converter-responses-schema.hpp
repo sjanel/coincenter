@@ -1,7 +1,6 @@
 #pragma once
 
-#include <unordered_map>
-
+#include "cct_hashmap.hpp"
 #include "cct_string.hpp"
 #include "currencycode.hpp"
 
@@ -15,13 +14,13 @@ struct FreeCurrencyConverterResponse {
     string fr;
   };
 
-  std::unordered_map<string, Quote> results;
+  HashMap<string, Quote> results;
 };
 
 struct FiatRatesSource2Response {
   string date;
   CurrencyCode base;
-  std::unordered_map<CurrencyCode, double> rates;
+  HashMap<CurrencyCode, double> rates;
 };
 
 }  // namespace cct::schema

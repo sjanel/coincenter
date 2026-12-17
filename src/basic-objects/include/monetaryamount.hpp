@@ -458,7 +458,7 @@ struct fmt::formatter<cct::MonetaryAmount> {
 };
 #endif
 
-// Specialize std::hash<MonetaryAmount> for easy usage of MonetaryAmount as unordered_map key
+// Specialize std::hash<MonetaryAmount> for easy usage of MonetaryAmount as hash map key
 namespace std {
 template <>
 struct hash<::cct::MonetaryAmount> {

@@ -9,13 +9,13 @@
 #include <ranges>
 #include <span>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "abstract-market-trader-factory.hpp"
 #include "algorithm-name-iterator.hpp"
 #include "auto-trade-processor.hpp"
 #include "balanceoptions.hpp"
+#include "cct_hashmap.hpp"
 #include "cct_invalid_argument_exception.hpp"
 #include "cct_log.hpp"
 #include "cct_vector.hpp"
@@ -426,7 +426,7 @@ AutoTradeResults Coincenter::autoTrade(const AutoTradeOptions& autoTradeOptions)
     }
   }
 
-  std::array<std::unordered_map<Market, LiveMarketDataStatus>, kNbSupportedExchanges> statusPerExchange;
+  std::array<HashMap<Market, LiveMarketDataStatus>, kNbSupportedExchanges> statusPerExchange;
 
   AutoTradeResults results;
 

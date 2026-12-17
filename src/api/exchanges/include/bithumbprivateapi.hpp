@@ -1,8 +1,7 @@
 #pragma once
 
-#include <unordered_map>
-
 #include "cachedresult.hpp"
+#include "cct_hashmap.hpp"
 #include "exchangeprivateapi.hpp"
 #include "exchangeprivateapitypes.hpp"
 #include "httpclient.hpp"
@@ -84,7 +83,7 @@ class BithumbPrivate : public ExchangePrivate {
     MonetaryAmountWithTs maxOrderPrice;
   };
 
-  using CurrencyOrderInfoMap = std::unordered_map<CurrencyCode, CurrencyOrderInfo>;
+  using CurrencyOrderInfoMap = HashMap<CurrencyCode, CurrencyOrderInfo>;
 
   HttpClient _httpClient;
   CurrencyOrderInfoMap _currencyOrderInfoMap;
